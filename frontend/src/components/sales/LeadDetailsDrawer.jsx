@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Building2,
   CheckCircle2,
+  Mail,
+  MessageCircle,
   Phone,
   ShieldCheck,
   X,
@@ -10,6 +12,7 @@ import {
 import StatusBadge from "../common/StatusBadge.jsx";
 import CompanyResearch from "./CompanyResearch.jsx";
 import EmailEditor from "./EmailEditor.jsx";
+import WhatsAppPanel from "./WhatsAppPanel.jsx";
 
 export default function LeadDetailsDrawer({
   lead,
@@ -18,6 +21,9 @@ export default function LeadDetailsDrawer({
   onSaveDraft,
   onRejectDraft,
   onApproveAndSend,
+  onCreateWhatsAppDraft,
+  onSendWhatsAppDraft,
+  onRejectWhatsAppDraft,
   initialTab = "Research",
 }) {
   const [activeTab, setActiveTab] = useState(initialTab);
@@ -87,10 +93,11 @@ export default function LeadDetailsDrawer({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 border-b border-line bg-slate-50/70">
+        <div className="grid grid-cols-3 border-b border-line bg-slate-50/70">
           {[
             ["Research", Building2],
             ["Email review", Mail],
+            ["WhatsApp", MessageCircle],
           ].map(([label, Icon]) => (
             <button
               aria-pressed={activeTab === label}
@@ -168,29 +175,38 @@ export default function LeadDetailsDrawer({
               </div>
             </div>
           ) : (
-            <div className="space-y-3">
-              <div>
-                <h3 className="text-xs font-semibold text-slate-800">
-                  Draft approval
-                </h3>
-                <p className="mt-1 text-[11px] leading-5 text-muted">
-                  Review the copy and recipient eligibility. The FastAPI
-                  service enforces approval, consent, suppression, and
-                  duplicate-send checks before contacting Brevo.
-                </p>
+            activeTab === "Email review" ? (
+              <div className="space-y-3">
+                <div>
+                  <h3 className="text-xs font-semibold text-slate-800">
+                    Draft approval
+                  </h3>
+                  <p className="mt-1 text-[11px] leading-5 text-muted">
+                    Review the copy and recipient eligibility. The FastAPI
+                    service enforces approval, consent, suppression, and
+                    duplicate-send checks before contacting Brevo.
+                  </p>
+                </div>
+                <EmailEditor
+                  draft={lead.draft}
+                  lead={lead}
+                  onApproveAndSend={onApproveAndSend}
+                  onChange={(draft) => onSaveDraft(lead, draft, false)}
+                  onGenerate={onGenerateEmail}
+                  onReject={onRejectDraft}
+                  onSave={(targetLead, draft) =>
+                    onSaveDraft(targetLead, draft, true)
+                  }
+                />
               </div>
-              <EmailEditor
-                draft={lead.draft}
+            ) : (
+              <WhatsAppPanel
                 lead={lead}
-                onApproveAndSend={onApproveAndSend}
-                onChange={(draft) => onSaveDraft(lead, draft, false)}
-                onGenerate={onGenerateEmail}
-                onReject={onRejectDraft}
-                onSave={(targetLead, draft) =>
-                  onSaveDraft(targetLead, draft, true)
-                }
+                onCreateDraft={onCreateWhatsAppDraft}
+                onRejectDraft={onRejectWhatsAppDraft}
+                onSendDraft={onSendWhatsAppDraft}
               />
-            </div>
+            )
           )}
         </div>
       </aside>

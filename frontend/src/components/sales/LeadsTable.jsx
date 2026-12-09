@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Eye,
   MailPlus,
+  MessageCircle,
   PhoneCall,
   Search,
 } from "lucide-react";
@@ -19,6 +20,7 @@ export default function LeadsTable({
   onSelectionChange,
   onOpenLead,
   onGenerateEmail,
+  onOpenWhatsApp,
   onViewDraft,
 }) {
   const [query, setQuery] = useState("");
@@ -215,10 +217,13 @@ export default function LeadsTable({
                   {lead.phone || "No phone number found"}
                 </td>
                 <td className="px-3 py-3.5 text-xs text-slate-600">
-                  {lead.email}
+                  {lead.email || "No email found"}
                 </td>
                 <td className="px-3 py-3.5 text-xs text-slate-600">
-                  {lead.website}
+                  {lead.website ||
+                    (lead.websiteStatus === "No website listed"
+                      ? "No website listed"
+                      : "Not found")}
                 </td>
                 <td className="px-3 py-3.5 text-xs text-slate-600">
                   {lead.industry}
@@ -259,12 +264,22 @@ export default function LeadsTable({
                     </button>
                     <button
                       aria-label={`Generate email for ${lead.company}`}
-                      className="rounded-md p-2 text-slate-500 hover:bg-white hover:text-brand-700"
+                      className="rounded-md p-2 text-slate-500 hover:bg-white hover:text-brand-700 disabled:cursor-not-allowed disabled:text-slate-300 disabled:hover:bg-transparent"
+                      disabled={!lead.email}
                       onClick={() => onGenerateEmail(lead)}
-                      title="Generate email"
+                      title={lead.email ? "Generate email" : "No email address is available"}
                       type="button"
                     >
                       <MailPlus size={15} />
+                    </button>
+                    <button
+                      aria-label={`Open WhatsApp review for ${lead.company}`}
+                      className="rounded-md p-2 text-emerald-700 hover:bg-emerald-50"
+                      onClick={() => onOpenWhatsApp(lead)}
+                      title="WhatsApp review"
+                      type="button"
+                    >
+                      <MessageCircle size={15} />
                     </button>
                     <button
                       aria-label={`Call ${lead.company} (coming soon)`}

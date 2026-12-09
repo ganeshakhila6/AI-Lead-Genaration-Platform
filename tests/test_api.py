@@ -1,5 +1,6 @@
 import os
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,6 +20,8 @@ class FastApiTests(unittest.TestCase):
             "LEADS_PATH": output / "leads.csv",
             "DRAFTS_PATH": output / "drafts.csv",
             "SEND_LOG_PATH": output / "send-log.csv",
+            "WHATSAPP_DRAFTS_PATH": output / "whatsapp-drafts.csv",
+            "WHATSAPP_SEND_LOG_PATH": output / "whatsapp-send-log.csv",
             "REPLY_EVENTS_PATH": output / "reply-events.csv",
             "INBOUND_RECEIPTS_PATH": output / "inbound-receipts.csv",
             "PROVIDER_EVENTS_PATH": output / "provider-events.csv",
@@ -34,6 +37,8 @@ class FastApiTests(unittest.TestCase):
         self.client = TestClient(api.app)
         with api.job_lock:
             api.jobs.clear()
+        with api.whatsapp_bulk_job_lock:
+            api.whatsapp_bulk_jobs.clear()
 
     def tearDown(self):
         for path_patch in reversed(self.path_patches):
@@ -45,6 +50,234 @@ class FastApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "ok")
         self.assertNotIn("api_key", str(response.json()).lower())
+
+    def test_lead_reads_use_only_the_active_leads_file(self):
+        active_leads = [{"company_name": "Current Campaign Prospect"}]
+        with patch.object(Path, "exists", return_value=True), patch.object(
+            api.email_agent, "read_csv", return_value=active_leads
+        ) as read_csv:
+            leads = api._read_rows(api.LEADS_PATH)
+
+        self.assertEqual(leads, active_leads)
+        read_csv.assert_called_once_with(api.LEADS_PATH)
+
+    def test_frontend_lead_qualification_matches_discovery_threshold(self):
+        lead = api._to_frontend_lead(
+            {
+                "company_name": "Qualified Academy",
+                "primary_email": "owner@example.com",
+                "lead_score": "75",
+            }
+        )
+
+        self.assertEqual(lead["qualification"], "Qualified")
+
+    def test_phone_only_map_leads_receive_stable_distinct_ids_and_source(self):
+        first = {
+            "company_name": "Local Academy One",
+            "candidate_id": "place:one",
+            "primary_email": "shared@example.com",
+            "public_phones": "+919876543210",
+            "physical_address": "Madhapur, Hyderabad",
+            "map_source_url": "https://www.google.com/maps?cid=1",
+            "map_place_id": "place-one",
+            "lead_source": "Google Maps",
+        }
+        second = {
+            **first,
+            "company_name": "Local Academy Two",
+            "candidate_id": "place:two",
+            "map_source_url": "https://www.google.com/maps?cid=2",
+            "map_place_id": "place-two",
+        }
+
+        frontend_first = api._to_frontend_lead(first)
+        frontend_second = api._to_frontend_lead(second)
+
+        self.assertNotEqual(frontend_first["id"], frontend_second["id"])
+        self.assertEqual(frontend_first["physicalAddress"], first["physical_address"])
+        self.assertEqual(frontend_first["mapSourceUrl"], first["map_source_url"])
+        self.assertEqual(frontend_first["source"], "Google Maps")
+
+    def test_email_draft_rejects_phone_only_map_lead(self):
+        lead = {
+            "company_name": "Phone Only Academy",
+            "candidate_id": "place:phone-only",
+            "public_phones": "+919876543210",
+            "unsubscribed": "false",
+            "do_not_contact": "false",
+        }
+        api._write_rows(self.paths["LEADS_PATH"], [lead], api.LEAD_FIELDS)
+
+        response = self.client.post(
+            f"/api/leads/{api._lead_row_id(lead)}/draft",
+            json={"business_requirement": "Introduce the campaign."},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("no email address", response.json()["detail"])
+
+    def test_whatsapp_draft_requires_channel_specific_opt_in(self):
+        lead = {
+            "company_name": "Example Academy",
+            "primary_email": "owner@example.com",
+            "public_phones": "+919876543210",
+            "unsubscribed": "false",
+            "do_not_contact": "false",
+        }
+        api._write_rows(self.paths["LEADS_PATH"], [lead], api.LEAD_FIELDS)
+
+        response = self.client.post(
+            f"/api/leads/{api._lead_id(lead['primary_email'])}/whatsapp-draft"
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("WhatsApp opt-in", response.json()["detail"])
+        self.assertFalse(self.paths["WHATSAPP_DRAFTS_PATH"].exists())
+
+    def test_whatsapp_template_requires_review_and_prevents_duplicate_send(self):
+        lead = {
+            "company_name": "Example Academy",
+            "primary_email": "owner@example.com",
+            "contact_name": "Akhila",
+            "whatsapp_phone": "+919876543210",
+            "whatsapp_opt_in": "true",
+            "whatsapp_consent_evidence": "Signed WhatsApp opt-in form",
+            "whatsapp_consent_timestamp": "2026-01-01T10:00:00+05:30",
+            "unsubscribed": "false",
+            "do_not_contact": "false",
+        }
+        api._write_rows(self.paths["LEADS_PATH"], [lead], api.LEAD_FIELDS)
+        configuration = {
+            "WHATSAPP_ACCESS_TOKEN": "test-token",
+            "WHATSAPP_PHONE_NUMBER_ID": "test-phone-id",
+            "WHATSAPP_GRAPH_API_VERSION": "v99.0",
+            "WHATSAPP_TEMPLATE_NAME": "lead_introduction",
+            "WHATSAPP_TEMPLATE_LANGUAGE": "en_US",
+            "WHATSAPP_TEMPLATE_BODY": "Hi {{1}}, welcome {{2}}.",
+        }
+        with patch.dict(os.environ, configuration), patch.object(
+            api.whatsapp_agent,
+            "send_template_message",
+            return_value="wamid.test-message",
+        ) as send_message:
+            drafted = self.client.post(
+                f"/api/leads/{api._lead_id(lead['primary_email'])}/whatsapp-draft"
+            )
+            self.assertEqual(drafted.status_code, 200)
+            self.assertEqual(
+                drafted.json()["lead"]["whatsappDraft"]["body"],
+                "Hi Akhila, welcome Example Academy.",
+            )
+            draft_id = drafted.json()["lead"]["whatsappDraft"]["draftId"]
+
+            sent = self.client.post(f"/api/whatsapp-drafts/{draft_id}/send")
+            duplicate = self.client.post(f"/api/whatsapp-drafts/{draft_id}/send")
+            refreshed = self.client.get("/api/leads")
+
+        self.assertEqual(sent.status_code, 200)
+        self.assertEqual(sent.json()["message_id"], "wamid.test-message")
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(refreshed.json()["leads"][0]["whatsappStatus"], "sent")
+        send_message.assert_called_once()
+
+    def test_whatsapp_uncertain_delivery_is_not_retried(self):
+        lead = {
+            "company_name": "Example Academy",
+            "primary_email": "owner@example.com",
+            "contact_name": "Akhila",
+            "whatsapp_phone": "+919876543210",
+            "whatsapp_opt_in": "true",
+            "whatsapp_consent_evidence": "Signed WhatsApp opt-in form",
+            "whatsapp_consent_timestamp": "2026-01-01T10:00:00+05:30",
+            "unsubscribed": "false",
+            "do_not_contact": "false",
+        }
+        api._write_rows(self.paths["LEADS_PATH"], [lead], api.LEAD_FIELDS)
+        configuration = {
+            "WHATSAPP_ACCESS_TOKEN": "test-token",
+            "WHATSAPP_PHONE_NUMBER_ID": "test-phone-id",
+            "WHATSAPP_GRAPH_API_VERSION": "v99.0",
+            "WHATSAPP_TEMPLATE_NAME": "lead_introduction",
+            "WHATSAPP_TEMPLATE_LANGUAGE": "en_US",
+            "WHATSAPP_TEMPLATE_BODY": "Hi {{1}}, welcome {{2}}.",
+        }
+        with patch.dict(os.environ, configuration), patch.object(
+            api.whatsapp_agent,
+            "send_template_message",
+            side_effect=api.whatsapp_agent.WhatsAppAgentError(
+                "delivery outcome is uncertain", may_have_been_sent=True
+            ),
+        ) as send_message:
+            drafted = self.client.post(
+                f"/api/leads/{api._lead_id(lead['primary_email'])}/whatsapp-draft"
+            )
+            draft_id = drafted.json()["lead"]["whatsappDraft"]["draftId"]
+            failed = self.client.post(f"/api/whatsapp-drafts/{draft_id}/send")
+            retry = self.client.post(f"/api/whatsapp-drafts/{draft_id}/send")
+
+        self.assertEqual(failed.status_code, 502)
+        self.assertEqual(retry.status_code, 409)
+        self.assertEqual(
+            api._read_rows(self.paths["WHATSAPP_SEND_LOG_PATH"])[0]["status"],
+            "attempted",
+        )
+        send_message.assert_called_once()
+
+    def test_whatsapp_send_all_runs_in_background_for_only_eligible_leads(self):
+        eligible = {
+            "company_name": "Eligible Academy",
+            "primary_email": "eligible@example.com",
+            "contact_name": "Akhila",
+            "whatsapp_phone": "+919876543210",
+            "whatsapp_opt_in": "true",
+            "whatsapp_consent_evidence": "Signed WhatsApp opt-in form",
+            "whatsapp_consent_timestamp": "2026-01-01T10:00:00+05:30",
+            "unsubscribed": "false",
+            "do_not_contact": "false",
+        }
+        no_opt_in = {
+            "company_name": "Unconsented Academy",
+            "primary_email": "unconsented@example.com",
+            "public_phones": "+919876543211",
+            "unsubscribed": "false",
+            "do_not_contact": "false",
+        }
+        api._write_rows(
+            self.paths["LEADS_PATH"], [eligible, no_opt_in], api.LEAD_FIELDS
+        )
+        configuration = {
+            "WHATSAPP_ACCESS_TOKEN": "test-token",
+            "WHATSAPP_PHONE_NUMBER_ID": "test-phone-id",
+            "WHATSAPP_GRAPH_API_VERSION": "v99.0",
+            "WHATSAPP_TEMPLATE_NAME": "lead_introduction",
+            "WHATSAPP_TEMPLATE_LANGUAGE": "en_US",
+            "WHATSAPP_TEMPLATE_BODY": "Hi {{1}}, welcome {{2}}.",
+        }
+        with patch.dict(os.environ, configuration), patch.object(
+            api.whatsapp_agent,
+            "send_template_message",
+            return_value="wamid.bulk-message",
+        ) as send_message:
+            response = self.client.post(
+                "/api/whatsapp/send-all", json={"confirm": True}
+            )
+            self.assertEqual(response.status_code, 202)
+            job_id = response.json()["job_id"]
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                status = self.client.get(
+                    f"/api/whatsapp/send-jobs/{job_id}"
+                ).json()
+                if status["status"] != "running":
+                    break
+                time.sleep(0.01)
+
+        self.assertEqual(status["status"], "completed")
+        self.assertEqual(status["eligible"], 1)
+        self.assertEqual(status["sent"], 1)
+        self.assertEqual(status["skipped"], 1)
+        send_message.assert_called_once()
 
     def test_combined_server_serves_frontend_root_and_spa_routes(self):
         frontend_dist = self.paths["FRONTEND_DIST"]
@@ -162,9 +395,29 @@ class FastApiTests(unittest.TestCase):
             response = self.client.post(
                 "/api/leads/discover",
                 data={"lead_count": "3", "targeting_prompt": "Different request"},
+                files={
+                    "reference_file": (
+                        "brief.docx",
+                        b"document uploaded for this request",
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    )
+                },
             )
         self.assertEqual(response.status_code, 409)
         submit.assert_not_called()
+
+    def test_discovery_requires_a_campaign_brief(self):
+        with patch.dict(
+            os.environ,
+            {"SERPER_API_KEY": "test-serper", "OPENAI_API_KEY": "test-openai"},
+        ):
+            response = self.client.post(
+                "/api/leads/discover",
+                data={"lead_count": "3", "targeting_prompt": "Find local firms"},
+            )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("campaign brief", response.json()["detail"])
 
     def test_discovery_background_failure_sets_failed_job_state(self):
         job_id = "failed-discovery"
@@ -180,18 +433,32 @@ class FastApiTests(unittest.TestCase):
         self.assertEqual(api.jobs[job_id]["error"], "provider unavailable")
         log_exception.assert_called_once_with("Lead discovery failed.")
 
-    def test_completed_discovery_reports_new_leads_separately_from_saved_total(self):
+    def test_completed_discovery_reports_new_and_total_lead_counts_separately(self):
         job_id = "completed-discovery"
         new_leads = [
             {
+                "id": "new-academy",
+                "company": "New Academy",
                 "company_name": "New Academy",
                 "primary_email": "owner@new-academy.example",
                 "lead_score": 90,
             },
             {
+                "id": "another-academy",
+                "company": "Another Academy",
                 "company_name": "Another Academy",
                 "primary_email": "owner@another-academy.example",
                 "lead_score": 85,
+            },
+        ]
+        saved_leads = [
+            *new_leads,
+            {
+                "id": "existing-contact",
+                "company": "Existing Contact",
+                "company_name": "Existing Contact",
+                "primary_email": "owner@existing-contact.example",
+                "lead_score": 80,
             },
         ]
 
@@ -214,17 +481,19 @@ class FastApiTests(unittest.TestCase):
                 "build_lead_discovery_graph",
                 return_value=Graph(),
             ),
-            patch.object(api, "_read_rows", return_value=[{}] * 5),
+            patch.object(api, "_get_leads", return_value=saved_leads),
         ):
-            api._run_discovery(job_id, 2, "Music schools in Hyderabad", "", b"")
+            api._run_discovery(job_id, 3, "Music schools in Hyderabad", "", b"")
 
         job = api.jobs[job_id]
         self.assertEqual(job["status"], "completed")
-        self.assertEqual(job["requested_lead_count"], 2)
+        self.assertEqual(job["requested_lead_count"], 3)
         self.assertEqual(job["lead_count"], 2)
-        self.assertEqual(job["total_lead_count"], 5)
-        self.assertEqual(len(job["new_leads"]), 2)
-        self.assertIn("saved 2 new leads", job["message"])
+        self.assertEqual(job["total_lead_count"], 3)
+        self.assertEqual(job["new_leads"], new_leads)
+        self.assertEqual(
+            job["message"], "Found 2 of 3 requested qualified leads."
+        )
 
     def test_discovery_accepts_jpeg_reference(self):
         response_message = type("Message", (), {"content": "Image reference facts"})()
@@ -256,6 +525,28 @@ class FastApiTests(unittest.TestCase):
                 "product.jpg", b"\xff\xd8\xfftest"
             )
         self.assertEqual(result, "Image reference facts")
+
+    def test_docx_campaign_brief_extraction_reads_paragraphs_and_tables(self):
+        from io import BytesIO
+        import zipfile
+
+        document_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <w:body>
+            <w:p><w:r><w:t>Project management software for architects.</w:t></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Ideal customers: small studios.</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+          </w:body>
+        </w:document>"""
+        content = BytesIO()
+        with zipfile.ZipFile(content, "w") as archive:
+            archive.writestr("word/document.xml", document_xml)
+
+        result = api._extract_discovery_reference("campaign.docx", content.getvalue())
+
+        self.assertEqual(
+            result,
+            "Project management software for architects.\nIdeal customers: small studios.",
+        )
 
     def test_pdf_reference_extraction_reads_every_page(self):
         class FakePage:
@@ -303,6 +594,7 @@ class FastApiTests(unittest.TestCase):
         lead = {
             "company_name": "Example Academy",
             "primary_email": "owner@example.com",
+            "campaign_brief": "CRM software for independent retail businesses.",
             "contact_consent": "",
             "unsubscribed": "false",
             "do_not_contact": "false",
@@ -338,6 +630,11 @@ class FastApiTests(unittest.TestCase):
             )
         self.assertEqual(response.status_code, 200)
         saved = api.email_agent.read_csv(self.paths["DRAFTS_PATH"])
+        self.assertEqual(
+            response.json()["lead"]["id"],
+            api._lead_id(lead["primary_email"]),
+        )
+        self.assertEqual(response.json()["lead"]["company"], "Example Academy")
         self.assertEqual(saved[0]["approved_to_send"], "false")
         self.assertEqual(saved[0]["outreach_type"], "permission_request")
         self.assertEqual(response.json()["lead"]["draft"]["draftId"], "draft-review-1")
@@ -475,7 +772,11 @@ class FastApiTests(unittest.TestCase):
         imported = self.client.post(
             "/api/leads/import",
             params={"filename": "leads.csv"},
-            content="company_name,email\nExample Academy,owner@example.com\n",
+            content=(
+                "company_name,email,campaign_brief\n"
+                "Example Company,owner@example.com,"
+                "CRM software for independent retail businesses.\n"
+            ),
             headers={"Content-Type": "application/octet-stream"},
         )
         self.assertEqual(imported.status_code, 200)

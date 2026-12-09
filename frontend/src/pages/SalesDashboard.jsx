@@ -36,20 +36,45 @@ export default function SalesDashboard() {
   const [draftRevisions, setDraftRevisions] = useState({});
   const [backendStatus, setBackendStatus] = useState("Connecting to FastAPI…");
   const [discovering, setDiscovering] = useState(false);
+  const [whatsappBulkJob, setWhatsappBulkJob] = useState(null);
+
+  useEffect(() => {
+    const currentLeadIds = new Set(leads.map((lead) => lead.id));
+    setSelectedIds((current) => {
+      const retained = current.filter((id) => currentLeadIds.has(id));
+      return retained.length === current.length ? current : retained;
+    });
+  }, [leads]);
 
   useEffect(() => {
     if (demoMode) {
       setBackendStatus("Demo data enabled");
       return;
     }
+    let active = true;
     apiRequest({ method: "get", url: "/api/health" })
       .then(() => {
-        setBackendStatus("FastAPI connected");
+        if (active) setBackendStatus("FastAPI connected");
       })
       .catch((error) => {
+        if (!active) return;
         setBackendStatus("FastAPI unavailable");
         showToast(error.message, "error");
       });
+
+    apiRequest({ method: "get", url: "/api/leads" })
+      .then((result) => {
+        if (active) setLeads(result.leads);
+      })
+      .catch((error) => {
+        if (!active) return;
+        setBackendStatus("FastAPI unavailable");
+        showToast(error.message, "error");
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -74,22 +99,36 @@ export default function SalesDashboard() {
           timeoutId = window.setTimeout(checkJob, 2500);
           return;
         }
-        setGeneration({
-          ...job,
-          status: job.status === "failed" ? "error" : "completed",
-          task: "discovery",
-          errors: job.error ? [job.error] : [],
-          completedStage: job.status === "completed" ? 2 : -1,
-        });
         setDiscovering(false);
         if (job.status === "completed") {
-          if (active) setLeads(job.new_leads ?? []);
+          const result = await apiRequest({ method: "get", url: "/api/leads" });
+          if (active) {
+            setLeads(result.leads);
+            setGeneration({
+              ...job,
+              jobId: job.job_id,
+              status: "completed",
+              task: "discovery",
+              errors: [],
+              completedStage: 2,
+              total_lead_count: result.total,
+            });
+          }
+        } else {
+          setGeneration({
+            ...job,
+            jobId: job.job_id,
+            status: "error",
+            task: "discovery",
+            errors: job.error ? [job.error] : [],
+            completedStage: -1,
+          });
         }
       } catch (error) {
         if (!active) return;
         setGeneration({
           status: "error",
-          message: "Could not read the lead discovery job status.",
+          message: "Could not update the lead discovery results.",
           errors: [error.message],
         });
         setDiscovering(false);
@@ -102,6 +141,53 @@ export default function SalesDashboard() {
     };
   }, [generation?.jobId, generation?.status]);
 
+  useEffect(() => {
+    if (
+      !whatsappBulkJob?.job_id ||
+      whatsappBulkJob.status !== "running"
+    ) {
+      return undefined;
+    }
+    let active = true;
+    let timeoutId;
+    async function checkWhatsAppJob() {
+      try {
+        const job = await apiRequest({
+          method: "get",
+          url: `/api/whatsapp/send-jobs/${whatsappBulkJob.job_id}`,
+        });
+        if (!active) return;
+        if (job.status === "running") {
+          setWhatsappBulkJob(job);
+          timeoutId = window.setTimeout(checkWhatsAppJob, 1500);
+          return;
+        }
+        const result = await apiRequest({ method: "get", url: "/api/leads" });
+        if (active) {
+          setWhatsappBulkJob(job);
+          setLeads(result.leads);
+          showToast(
+            `${job.message} ${job.sent} sent, ${job.skipped} skipped, ${job.failed} failed.`,
+            job.status === "completed" ? "success" : "error",
+          );
+        }
+      } catch (error) {
+        if (!active) return;
+        setWhatsappBulkJob((current) => ({
+          ...current,
+          status: "failed",
+          message: "Could not retrieve WhatsApp send progress.",
+        }));
+        showToast(error.message, "error");
+      }
+    }
+    checkWhatsAppJob();
+    return () => {
+      active = false;
+      window.clearTimeout(timeoutId);
+    };
+  }, [whatsappBulkJob?.job_id, whatsappBulkJob?.status]);
+
   const selectedLead = leads.find((lead) => lead.id === selectedLeadId) ?? null;
   const approvedCount = leads.filter(
     (lead) => lead.emailStatus === "Approved",
@@ -109,6 +195,16 @@ export default function SalesDashboard() {
   const selectedDrafts = leads.filter(
     (lead) => selectedIds.includes(lead.id) && lead.draft,
   );
+  const whatsappEligibleCount = new Set(
+    leads
+      .filter(
+        (lead) =>
+          lead.whatsappEligible &&
+          !["attempted", "sent", "delivered"].includes(lead.whatsappStatus),
+      )
+      .map((lead) => lead.whatsappPhone)
+      .filter(Boolean),
+  ).size;
 
   function showToast(message, type = "info") {
     setToast({ message, type });
@@ -193,11 +289,12 @@ export default function SalesDashboard() {
   }) {
     if (demoMode || discovering) return;
     setDiscovering(true);
+    setSelectedIds([]);
     setLeads([]);
     setGeneration({
       status: "running",
       task: "discovery",
-      message: "Starting music-academy lead discovery.",
+      message: "Starting lead discovery from your campaign brief.",
       activeStage: 0,
       completedStage: -1,
     });
@@ -224,7 +321,17 @@ export default function SalesDashboard() {
       if (job.status !== "running") {
         setDiscovering(false);
         if (job.status === "completed") {
-          setLeads(job.new_leads ?? []);
+          const result = await apiRequest({ method: "get", url: "/api/leads" });
+          setLeads(result.leads);
+          setGeneration({
+            ...job,
+            jobId: job.job_id,
+            status: "completed",
+            task: "discovery",
+            errors: [],
+            completedStage: 2,
+            total_lead_count: result.total,
+          });
         } else if (job.status === "failed") {
           showToast(job.error || "Lead discovery failed.", "error");
         }
@@ -281,6 +388,10 @@ export default function SalesDashboard() {
   }
 
   async function generateEmail(lead) {
+    if (!lead.email) {
+      showToast("This lead has no verified email address to draft to.", "error");
+      return;
+    }
     if (!demoMode) {
       try {
         const result = await apiRequest({
@@ -288,7 +399,7 @@ export default function SalesDashboard() {
           url: `/api/leads/${encodeURIComponent(lead.id)}/draft`,
           data: {
             business_requirement:
-              "Write a concise, accurate introduction to NUERiQ using only supplied company and product information. Ask whether the recipient would like a short overview. Do not invent personal details or claims.",
+              "Write concise, accurate B2B content based only on the campaign brief and supplied company information. Ask for a relevant next step and do not invent personal details or claims.",
           },
         });
         setLeads((current) =>
@@ -315,8 +426,15 @@ export default function SalesDashboard() {
   }
 
   async function generateSelectedEmails() {
-    const targets = leads.filter((lead) => selectedIds.includes(lead.id));
-    if (targets.length === 0) return;
+    const selected = leads.filter((lead) => selectedIds.includes(lead.id));
+    const targets = selected.filter((lead) => lead.email);
+    const skipped = selected.length - targets.length;
+    if (targets.length === 0) {
+      if (skipped > 0) {
+        showToast("Selected leads have no email addresses for drafting.", "info");
+      }
+      return;
+    }
     if (!demoMode) {
       const results = [];
       for (const lead of targets.slice(0, 20)) {
@@ -326,30 +444,52 @@ export default function SalesDashboard() {
             url: `/api/leads/${encodeURIComponent(lead.id)}/draft`,
             data: {
               business_requirement:
-                "Write a concise, accurate introduction to NUERiQ using only supplied company and product information. Ask whether the recipient would like a short overview. Do not invent personal details or claims.",
+                "Write concise, accurate B2B content based only on the campaign brief and supplied company information. Ask for a relevant next step and do not invent personal details or claims.",
             },
           });
-          results.push({ status: "fulfilled", value: result });
+          if (result.lead.id !== lead.id) {
+            throw new Error(
+              `Draft response did not match selected lead ${lead.company}.`,
+            );
+          }
+          results.push({
+            leadId: lead.id,
+            company: lead.company,
+            status: "fulfilled",
+            value: result.lead,
+          });
         } catch (reason) {
-          results.push({ status: "rejected", reason });
+          results.push({
+            leadId: lead.id,
+            company: lead.company,
+            status: "rejected",
+            reason,
+          });
         }
       }
       const updates = new Map(
         results
           .filter((result) => result.status === "fulfilled")
-          .map((result) => [result.value.lead.id, result.value.lead]),
+          .map((result) => [result.leadId, result.value]),
       );
       setLeads((current) =>
         current.map((lead) => updates.get(lead.id) ?? lead),
       );
-      setSelectedIds([]);
+      const successfulIds = new Set(
+        results
+          .filter((result) => result.status === "fulfilled")
+          .map((result) => result.leadId),
+      );
+      setSelectedIds((current) =>
+        current.filter((id) => !successfulIds.has(id)),
+      );
       const failures = results.filter((result) => result.status === "rejected");
       const failuresByReason = new Map();
-      results.forEach((result, index) => {
+      results.forEach((result) => {
         if (result.status !== "rejected") return;
         const reason = result.reason.message || "The draft request failed.";
         const companies = failuresByReason.get(reason) ?? [];
-        companies.push(targets[index].company);
+        companies.push(result.company);
         failuresByReason.set(reason, companies);
       });
       const failureDetails = [...failuresByReason]
@@ -357,8 +497,8 @@ export default function SalesDashboard() {
         .join("; ");
       showToast(
         failures.length
-          ? `${updates.size} draft(s) generated; ${failures.length} failed. ${failureDetails}${targets.length > 20 ? " Only the first 20 were processed." : ""}`
-          : `Generated ${updates.size} draft(s) for review.${targets.length > 20 ? " Only the first 20 were processed." : ""}`,
+          ? `${updates.size} draft(s) generated; ${failures.length} failed. ${failureDetails}${skipped ? ` ${skipped} selected lead(s) had no email and were skipped.` : ""}${targets.length > 20 ? " The remaining leads stay selected." : ""}`
+          : `Generated ${updates.size} draft(s) for review.${skipped ? ` ${skipped} selected lead(s) had no email and were skipped.` : ""}${targets.length > 20 ? " The remaining leads stay selected." : ""}`,
         failures.length ? "error" : "success",
       );
       return;
@@ -376,7 +516,7 @@ export default function SalesDashboard() {
     );
     setSelectedIds([]);
     showToast(
-      `Created ${targets.length} local demo draft${targets.length === 1 ? "" : "s"}. No email was sent.`,
+      `Created ${targets.length} local demo draft${targets.length === 1 ? "" : "s"}.${skipped ? ` ${skipped} selected lead(s) had no email and were skipped.` : ""} No email was sent.`,
       "success",
     );
   }
@@ -468,6 +608,88 @@ export default function SalesDashboard() {
     }
   }
 
+  async function createWhatsAppDraft(lead) {
+    if (demoMode) {
+      showToast("WhatsApp sending is disabled while demo data is enabled.", "error");
+      return;
+    }
+    try {
+      const result = await apiRequest({
+        method: "post",
+        url: `/api/leads/${encodeURIComponent(lead.id)}/whatsapp-draft`,
+      });
+      setLeads((current) =>
+        current.map((item) => (item.id === lead.id ? result.lead : item)),
+      );
+      setSelectedLeadId(lead.id);
+      setDrawerInitialTab("WhatsApp");
+      showToast("WhatsApp template draft prepared for review.", "success");
+    } catch (error) {
+      showToast(error.message, "error");
+    }
+  }
+
+  async function rejectWhatsAppDraft(lead) {
+    if (!lead.whatsappDraft?.draftId) return;
+    try {
+      await apiRequest({
+        method: "delete",
+        url: `/api/whatsapp-drafts/${encodeURIComponent(lead.whatsappDraft.draftId)}`,
+      });
+      const result = await apiRequest({ method: "get", url: "/api/leads" });
+      setLeads(result.leads);
+      showToast("WhatsApp draft rejected.", "success");
+    } catch (error) {
+      showToast(error.message, "error");
+    }
+  }
+
+  async function sendWhatsAppDraft(lead) {
+    if (demoMode || !lead.whatsappDraft?.draftId) {
+      showToast("A saved WhatsApp draft is required before sending.", "error");
+      return;
+    }
+    try {
+      await apiRequest({
+        method: "post",
+        url: `/api/whatsapp-drafts/${encodeURIComponent(lead.whatsappDraft.draftId)}/send`,
+      });
+      const result = await apiRequest({ method: "get", url: "/api/leads" });
+      setLeads(result.leads);
+      setSelectedLeadId(null);
+      showToast(`WhatsApp message accepted for ${lead.company}.`, "success");
+    } catch (error) {
+      try {
+        const result = await apiRequest({ method: "get", url: "/api/leads" });
+        setLeads(result.leads);
+      } catch {
+        setBackendStatus("FastAPI unavailable");
+      }
+      showToast(error.message, "error");
+    }
+  }
+
+  async function sendAllEligibleWhatsApp() {
+    if (demoMode) {
+      showToast("WhatsApp sending is disabled while demo data is enabled.", "error");
+      return;
+    }
+    try {
+      const job = await apiRequest({
+        method: "post",
+        url: "/api/whatsapp/send-all",
+        data: { confirm: true },
+      });
+      setWhatsappBulkJob(job);
+      showToast(
+        `WhatsApp bulk send started for ${job.eligible} eligible recipient(s).`,
+        "info",
+      );
+    } catch (error) {
+      showToast(error.message, "error");
+    }
+  }
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -518,13 +740,17 @@ export default function SalesDashboard() {
         onGenerateSelected={generateSelectedEmails}
         onViewSelected={() => viewDrafts(selectedDrafts)}
         onSendApproved={sendApprovedDrafts}
+        onSendAllWhatsApp={sendAllEligibleWhatsApp}
         selectedCount={selectedIds.length}
         totalLeadCount={leads.length}
+        whatsappEligibleCount={whatsappEligibleCount}
+        whatsappJob={whatsappBulkJob}
         viewableCount={selectedDrafts.length}
       />
       <LeadsTable
         leads={leads}
         onGenerateEmail={generateEmail}
+        onOpenWhatsApp={(lead) => openLead(lead, "WhatsApp")}
         onOpenLead={(lead) => openLead(lead)}
         onSelectionChange={setSelectedIds}
         onViewDraft={(lead) => viewDrafts([lead])}
@@ -567,9 +793,12 @@ export default function SalesDashboard() {
           lead={selectedLead}
           onApproveAndSend={approveAndSend}
           onClose={() => setSelectedLeadId(null)}
+          onCreateWhatsAppDraft={createWhatsAppDraft}
           onGenerateEmail={generateEmail}
           onRejectDraft={rejectDraft}
+          onRejectWhatsAppDraft={rejectWhatsAppDraft}
           onSaveDraft={updateLeadDraft}
+          onSendWhatsAppDraft={sendWhatsAppDraft}
         />
       )}
       {viewingDrafts.length > 0 && (

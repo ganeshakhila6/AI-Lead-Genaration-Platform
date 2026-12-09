@@ -1,4 +1,4 @@
-"""LangGraph workflows coordinating NUERiQ's existing sales agents."""
+"""LangGraph workflows coordinating the lead-generation and outreach agents."""
 
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -71,6 +71,7 @@ def build_lead_discovery_graph(lead_agent=None):
             state.get("targeting_prompt", ""),
             state.get("target_leads", lead_agent.TARGET_LEADS),
             state.get("progress_callback"),
+            campaign_brief=state.get("reference_text", ""),
         )
         return {
             "companies": companies,
@@ -112,24 +113,22 @@ def build_lead_discovery_graph(lead_agent=None):
 
     def qualify(state: LeadDiscoveryState):
         researched = state["researched_companies"]
-        candidates = (
-            [company for company in researched if company.get("emails")]
-            if lead_agent.REQUIRE_EMAIL
-            else researched
-        )
+        if lead_agent.REQUIRE_EMAIL:
+            candidates = [
+                company for company in researched if company.get("emails")
+            ]
+        else:
+            candidates = [
+                company
+                for company in researched
+                if company.get("emails") or company.get("phones")
+            ]
         leads = lead_agent.qualify_all_companies(
             candidates,
             state.get("targeting_prompt", ""),
             state.get("reference_text", ""),
             state.get("progress_callback"),
         )
-        remove_existing = getattr(lead_agent, "remove_existing_leads", None)
-        if remove_existing:
-            leads = remove_existing(
-                leads,
-                state.get("output_dir", DEFAULT_OUTPUT_DIR),
-                state.get("targeting_prompt", ""),
-            )
         target_leads = state.get("target_leads", lead_agent.TARGET_LEADS)
         return {
             "leads": leads,
