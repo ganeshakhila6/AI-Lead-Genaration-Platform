@@ -18,10 +18,14 @@ class LeadDiscoveryGraphTests(unittest.TestCase):
 
             @staticmethod
             def discover_companies(
-                targeting_prompt="", target_leads=20, progress_callback=None
+                targeting_prompt="",
+                target_leads=20,
+                progress_callback=None,
+                campaign_brief="",
             ):
                 events.append("discover")
-                assert "target music academies" in targeting_prompt
+                assert "target companies" in targeting_prompt
+                assert campaign_brief == "Reference document facts"
                 assert target_leads == 1
                 return [{"domain": "example.com", "website": "https://example.com"}]
 
@@ -38,7 +42,7 @@ class LeadDiscoveryGraphTests(unittest.TestCase):
                 progress_callback=None,
             ):
                 events.append("qualify")
-                assert targeting_prompt == "target music academies"
+                assert targeting_prompt == "target companies"
                 assert reference_text == "Reference document facts"
                 return [
                     {"primary_email": companies[0]["emails"][0]},
@@ -55,7 +59,7 @@ class LeadDiscoveryGraphTests(unittest.TestCase):
             {
                 "output_dir": "test-output",
                 "target_leads": 1,
-                "targeting_prompt": "target music academies",
+                "targeting_prompt": "target companies",
                 "reference_text": "Reference document facts",
             }
         )
@@ -74,11 +78,14 @@ class LeadDiscoveryGraphTests(unittest.TestCase):
 
             @staticmethod
             def discover_companies(
-                targeting_prompt="", target_leads=20, progress_callback=None
+                targeting_prompt="",
+                target_leads=20,
+                progress_callback=None,
+                campaign_brief="",
             ):
                 return [
-                    {"domain": "first.example"},
-                    {"domain": "second.example"},
+                    {"domain": "first.example", "phones": ["+919876543210"]},
+                    {"domain": "second.example", "phones": []},
                 ]
 
             @staticmethod
@@ -93,6 +100,9 @@ class LeadDiscoveryGraphTests(unittest.TestCase):
                 reference_text="",
                 progress_callback=None,
             ):
+                assert [company["domain"] for company in companies] == [
+                    "first.example"
+                ]
                 return []
 
             @staticmethod

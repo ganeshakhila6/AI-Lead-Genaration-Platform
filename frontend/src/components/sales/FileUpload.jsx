@@ -7,7 +7,6 @@ import {
   FileUp,
   Eye,
   Image,
-  MapPin,
   Music2,
   Search,
   Video,
@@ -17,6 +16,12 @@ import { indiaLocations } from "../../data/indiaLocations.js";
 
 function extensionOf(name) {
   return name.split(".").pop()?.toLowerCase() ?? "";
+}
+
+function isCampaignBrief(file) {
+  return [".docx", ".pdf", ".jpg", ".jpeg"].includes(
+    `.${extensionOf(file.name)}`,
+  );
 }
 
 function formatSize(bytes) {
@@ -45,9 +50,8 @@ function iconFor(file) {
   )
     return Music2;
   if (["xlsx", "xls", "csv"].includes(extension)) return FileSpreadsheet;
-  if (extension === "pdf") return FileText;
-  if (["docx", "zip", "rar", "7z", "gz"].includes(extension))
-    return FileArchive;
+  if (["pdf", "docx"].includes(extension)) return FileText;
+  if (["zip", "rar", "7z", "gz"].includes(extension)) return FileArchive;
   return File;
 }
 
@@ -101,24 +105,22 @@ export default function FileUpload({
   function addFiles(fileList) {
     const incoming = Array.from(fileList);
     const supported = incoming.filter((file) =>
-      [".csv", ".xlsx", ".pdf", ".jpg", ".jpeg"].includes(
+      [".csv", ".xlsx", ".docx", ".pdf", ".jpg", ".jpeg"].includes(
         `.${extensionOf(file.name)}`,
       ),
     );
-    const isReference = (file) =>
-      [".pdf", ".jpg", ".jpeg"].includes(`.${extensionOf(file.name)}`);
-    const references = supported.filter(isReference);
-    const existingReference = files.some(isReference);
+    const references = supported.filter(isCampaignBrief);
+    const existingReference = files.some(isCampaignBrief);
     const hasTooManyReferences =
       references.length > 1 || (existingReference && references.length > 0);
     const accepted = hasTooManyReferences
-      ? supported.filter((file) => !isReference(file))
+      ? supported.filter((file) => !isCampaignBrief(file))
       : supported;
     setFileError(
       supported.length !== incoming.length
-        ? "Supported files: CSV/XLSX contact lists and PDF/JPG/JPEG reference files."
+        ? "Supported files: CSV/XLSX contact lists and DOCX/PDF/JPG/JPEG campaign briefs."
         : hasTooManyReferences
-          ? "Attach one PDF or JPG reference per discovery run."
+          ? "Attach one DOCX, PDF, or JPEG campaign brief per discovery run."
           : "",
     );
     const existing = new Set(files.map((file) => `${file.name}-${file.size}`));
@@ -233,7 +235,7 @@ export default function FileUpload({
         </div>
         <span className="inline-flex items-center gap-1.5 self-start rounded-md bg-amber-50 px-2.5 py-1.5 text-[10px] font-semibold text-amber-800 sm:self-center">
           <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-          CSV / XLSX · PDF / JPG
+          CSV / XLSX · DOCX / PDF / JPG
         </span>
       </div>
 
@@ -266,24 +268,17 @@ export default function FileUpload({
               <span className="text-brand-600">browse files</span>
             </span>
             <span className="mt-1 max-w-sm text-[10px] leading-4 text-slate-500">
-              CSV/XLSX contact lists or one PDF/JPG discovery reference.
+              CSV/XLSX contact lists or one campaign brief (DOCX, PDF, or JPEG).
             </span>
           </button>
 
           <div className="rounded-xl border border-brand-100 bg-brand-50/40 p-4">
-            <div className="flex items-start gap-2">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-brand-700 shadow-sm">
-                <MapPin size={16} />
-              </span>
-              <div>
-                <h3 className="text-xs font-semibold text-slate-800">
-                  Where should we search?
-                </h3>
-                <p className="mt-1 text-[10px] leading-4 text-slate-500">
-                  This location is added to the discovery search criteria.
-                </p>
-              </div>
-            </div>
+            <h3 className="text-xs font-semibold text-slate-700">
+              Where should we search?
+            </h3>
+            <p className="mt-1 text-[10px] leading-4 text-slate-500">
+              This location is added to the discovery search criteria.
+            </p>
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <div>
                 <label
@@ -305,9 +300,9 @@ export default function FileUpload({
                   {Object.keys(indiaLocations)
                     .sort((left, right) => left.localeCompare(right))
                     .map((state) => (
-                    <option key={state} value={state}>
-                      {state}
-                    </option>
+                      <option key={state} value={state}>
+                        {state}
+                      </option>
                     ))}
                 </select>
               </div>
@@ -327,16 +322,16 @@ export default function FileUpload({
                   {[...indiaLocations[selectedState]]
                     .sort((left, right) => left.localeCompare(right))
                     .map((city) => (
-                    <option key={city} value={city}>
-                      {city}
-                    </option>
+                      <option key={city} value={city}>
+                        {city}
+                      </option>
                     ))}
                 </select>
               </div>
             </div>
             <p className="mt-2 text-[10px] leading-4 text-slate-500">
               Select a state first. The city list is limited to that state and
-              is applied automatically to discovery.
+              is applied automatically.
             </p>
           </div>
         </div>
@@ -349,7 +344,7 @@ export default function FileUpload({
             addFiles(event.target.files ?? []);
             event.target.value = "";
           }}
-          accept=".csv,.xlsx,.pdf,.jpg,.jpeg,text/csv,application/pdf,image/jpeg,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          accept=".csv,.xlsx,.docx,.pdf,.jpg,.jpeg,text/csv,application/pdf,image/jpeg,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
           type="file"
         />
         {fileError && (
@@ -377,7 +372,7 @@ export default function FileUpload({
                       {formatSize(file.size)}
                       <span className="text-slate-300">•</span>
                       {["pdf", "jpg", "jpeg"].includes(extensionOf(file.name))
-                        ? "Ready as discovery reference"
+                        ? "Ready as campaign brief"
                         : "Ready to import"}
                     </span>
                   </span>
@@ -416,7 +411,7 @@ export default function FileUpload({
               id="lead-targeting-prompt"
               maxLength={2000}
               onChange={(event) => setTargetingPrompt(event.target.value)}
-              placeholder="Example: Find independent music schools with multiple teachers that offer online classes."
+              placeholder="Optional: Add specific industries, company traits, or exclusions."
               value={targetingPrompt}
             />
             <p className="mt-1 text-[10px] text-slate-500">
@@ -429,7 +424,7 @@ export default function FileUpload({
               className="mb-1.5 block text-xs font-medium text-slate-700"
               htmlFor="lead-target-count"
             >
-              Number of leads
+              Target qualified leads
             </label>
             <input
               className="h-10 w-full rounded-lg border border-line px-3 text-sm text-ink outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-100"
@@ -440,7 +435,9 @@ export default function FileUpload({
               type="number"
               value={leadCount}
             />
-            <p className="mt-1 text-[10px] text-slate-500">Choose 1–100.</p>
+            <p className="mt-1 text-[10px] text-slate-500">
+              Choose 1–100. The results show how many matched the target.
+            </p>
           </div>
         </div>
 
@@ -581,8 +578,8 @@ export default function FileUpload({
 
         <div className="mt-4 flex flex-col gap-2 border-t border-line pt-4 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-[10px] leading-4 text-slate-500">
-            PDF/JPG/JPEG references guide discovery; only CSV/XLSX files are
-            imported as existing contacts.
+            The campaign brief drives search, qualification, and email copy.
+            Only CSV/XLSX files are imported as existing contacts.
           </p>
           <div className="flex flex-wrap gap-2">
             {files.some((file) =>
@@ -610,11 +607,12 @@ export default function FileUpload({
                 generating ||
                 !Number.isInteger(Number(leadCount)) ||
                 Number(leadCount) < 1 ||
-                Number(leadCount) > 100
+                Number(leadCount) > 100 ||
+                !files.some(isCampaignBrief)
               }
               onClick={() => {
                 const referenceFile = files.find((file) =>
-                  [".pdf", ".jpg", ".jpeg"].includes(
+                  [".docx", ".pdf", ".jpg", ".jpeg"].includes(
                     `.${extensionOf(file.name)}`,
                   ),
                 );
@@ -625,7 +623,7 @@ export default function FileUpload({
                     targetingPrompt.trim(),
                   ]
                     .filter(Boolean)
-                    .join(" "),
+                    .join("\n"),
                   referenceFile,
                 });
               }}

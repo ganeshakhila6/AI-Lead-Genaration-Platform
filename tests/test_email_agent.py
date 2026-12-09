@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from backend import email_agent
-from backend.product_info import PRODUCT_DESCRIPTION
 
 
 class EmailAgentTests(unittest.TestCase):
@@ -49,6 +48,7 @@ class EmailAgentTests(unittest.TestCase):
             "message_id": "<provider-id>",
             "company_name": "Example Academy",
             "contact_name": "Owner",
+            "campaign_brief": "Scheduling software for regional event venues.",
             "subject": "A useful scheduling idea",
             "text_content": "Hello, Example Academy.",
             "conversation_history": "",
@@ -105,7 +105,7 @@ class EmailAgentTests(unittest.TestCase):
                     [draft],
                     "test-api-key",
                     "sender@example.com",
-                    "NUERiQ",
+                    "Sales Team",
                     send_log,
                     1,
                     outreach_mode="customer_reply",
@@ -365,16 +365,20 @@ class EmailAgentTests(unittest.TestCase):
             self.assertEqual(sent, 0)
             send.assert_not_called()
 
-    def test_intro_email_prompt_includes_product_information(self):
+    def test_email_prompt_uses_the_campaign_brief_without_a_fixed_product(self):
         response_body = json.dumps(
             {
-                "subject": "NUERiQ for Example Academy",
+                "subject": "A workflow for Example Company",
                 "body": (
                     "Hello.\n\nBest regards,\n[Your Name]\n[Your Company]"
                 ),
             }
         )
         captured = {}
+        campaign_brief = (
+            "A cloud inventory platform for independent outdoor retailers "
+            "with multiple locations."
+        )
 
         class FakeOpenAI:
             def __init__(self, api_key):
@@ -394,33 +398,48 @@ class EmailAgentTests(unittest.TestCase):
 
         with patch.dict("sys.modules", {"openai": SimpleNamespace(OpenAI=FakeOpenAI)}):
             subject, body = email_agent.generate_email(
-                {"company_name": "Example Academy"},
-                "Introduce the academy management system.",
+                {
+                    "company_name": "Example Company",
+                    "campaign_brief": campaign_brief,
+                },
+                "Ask whether they would like a short overview.",
                 "test-api-key",
                 "test-model",
             )
             email_agent.generate_email(
-                {"company_name": "Example Academy"},
+                {
+                    "company_name": "Example Company",
+                    "campaign_brief": campaign_brief,
+                },
                 "Ask whether they would like product information.",
                 "test-api-key",
                 "test-model",
                 outreach_mode="permission_request",
             )
 
-        self.assertEqual(subject, "NUERiQ for Example Academy")
-        self.assertEqual(body, "Hello.\n\nBest regards,\nNUERiQ")
+        self.assertEqual(subject, "A workflow for Example Company")
+        self.assertEqual(body, "Hello.\n\nBest regards,")
         prompt = captured["messages"][0]["content"]
         user_payload = json.loads(captured["messages"][1]["content"])
-        self.assertIn("product information", prompt)
-        self.assertIn("exact signature", prompt)
-        self.assertIn("NUERiQ on the line after Best regards", prompt)
-        self.assertIn("do not include sender name", prompt)
-        self.assertEqual(user_payload["product_information"], PRODUCT_DESCRIPTION)
-        self.assertIn("AI-powered student practice feedback", user_payload["product_information"])
-        self.assertIn("vocal, keyboard/harmonium, and violin", user_payload["product_information"])
+        self.assertIn("campaign brief", prompt)
+        self.assertIn("Do not invent personal details", prompt)
+        self.assertEqual(user_payload["campaign_brief"], campaign_brief)
+        self.assertNotIn("NUERiQ", prompt)
+        self.assertNotIn("NUERiQ", user_payload["campaign_brief"])
         permission_prompt = captured["messages"][0]["content"]
         self.assertIn("asks whether the recipient would like", permission_prompt)
         self.assertIn("Do not presume consent", permission_prompt)
+
+    def test_email_generation_requires_the_leads_campaign_brief(self):
+        with self.assertRaisesRegex(
+            email_agent.EmailAgentError, "no campaign brief"
+        ):
+            email_agent.generate_email(
+                {"company_name": "Example Company"},
+                "Ask about interest.",
+                "test-api-key",
+                "test-model",
+            )
 
     def test_send_limit_cannot_exceed_run_cap(self):
         with self.assertRaises(email_agent.EmailAgentError):
@@ -579,6 +598,10 @@ class EmailAgentTests(unittest.TestCase):
                 )
             self.assertEqual(processed, 1)
             analyze.assert_called_once()
+            self.assertEqual(
+                analyze.call_args.args[0]["campaign_brief"],
+                "Scheduling software for regional event venues.",
+            )
             send.assert_not_called()
             draft = email_agent.read_csv(drafts_path)[0]
             self.assertEqual(draft["approved_to_send"], "false")
