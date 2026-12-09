@@ -120,10 +120,11 @@ and Brevo delivery.
 
 1. Install the packages with `python -m pip install -r requirements.txt`.
 2. Copy `.env.example` to `.env` and set your Serper, OpenAI, and Brevo
-   credentials. Configure a sender address verified in Brevo. For WhatsApp,
-   configure the Meta Cloud API credentials and an approved template as
-   described above. For local development, keep webhook and automatic-follow-up
-   settings disabled.
+   credentials. Set `MONGODB_URI` and `MONGODB_DATABASE`, and make sure MongoDB
+   is reachable before starting the API. Configure a sender address verified
+   in Brevo. For WhatsApp, configure the Meta Cloud API credentials and an
+   approved template as described above. For local development, keep webhook
+   and automatic-follow-up settings disabled.
    To show live organization-level OpenAI requests, token usage, and costs in
    the sidebar, optionally set an OpenAI Admin API key as
    `OPENAI_ADMIN_KEY`. Keep this key on the backend only. Without it, the

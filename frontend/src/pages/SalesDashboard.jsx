@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   AlertCircle,
   ArrowUpRight,
+  Download,
 } from "lucide-react";
 import BulkActionToolbar from "../components/sales/BulkActionToolbar.jsx";
 import FileUpload from "../components/sales/FileUpload.jsx";
@@ -36,6 +37,7 @@ export default function SalesDashboard() {
   const [draftRevisions, setDraftRevisions] = useState({});
   const [backendStatus, setBackendStatus] = useState("Connecting to FastAPI…");
   const [discovering, setDiscovering] = useState(false);
+  const [downloadingLeads, setDownloadingLeads] = useState(false);
   const [whatsappBulkJob, setWhatsappBulkJob] = useState(null);
 
   useEffect(() => {
@@ -690,6 +692,30 @@ export default function SalesDashboard() {
     }
   }
 
+  async function downloadGeneratedLeads() {
+    setDownloadingLeads(true);
+    try {
+      const workbook = await apiRequest({
+        method: "get",
+        url: "/api/leads/export",
+        responseType: "blob",
+      });
+      const url = window.URL.createObjectURL(workbook);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "leads.xlsx";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+      showToast("Generated Excel sheet downloaded.", "success");
+    } catch (error) {
+      showToast(`Could not download the Excel sheet: ${error.message}`, "error");
+    } finally {
+      setDownloadingLeads(false);
+    }
+  }
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -725,6 +751,22 @@ export default function SalesDashboard() {
         />
       )}
       <LeadGenerationProgress state={generation} />
+      {!demoMode &&
+        generation?.task === "discovery" &&
+        generation.status === "completed" &&
+        generation.lead_count > 0 && (
+          <div className="flex justify-end">
+            <button
+              className="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-60"
+              disabled={downloadingLeads}
+              onClick={downloadGeneratedLeads}
+              type="button"
+            >
+              <Download size={15} />
+              {downloadingLeads ? "Downloading…" : "Download generated Excel"}
+            </button>
+          </div>
+        )}
 
       {demoMode && (
         <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2.5 text-[10px] leading-4 text-amber-900">

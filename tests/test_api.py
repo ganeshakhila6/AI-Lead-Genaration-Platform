@@ -18,6 +18,7 @@ class FastApiTests(unittest.TestCase):
         output = Path(self.temporary_directory.name)
         self.paths = {
             "LEADS_PATH": output / "leads.csv",
+            "LEADS_EXCEL_PATH": output / "leads.xlsx",
             "DRAFTS_PATH": output / "drafts.csv",
             "SEND_LOG_PATH": output / "send-log.csv",
             "WHATSAPP_DRAFTS_PATH": output / "whatsapp-drafts.csv",
@@ -51,6 +52,26 @@ class FastApiTests(unittest.TestCase):
         self.assertEqual(response.json()["status"], "ok")
         self.assertNotIn("api_key", str(response.json()).lower())
 
+    def test_mongodb_lifecycle_connects_on_startup_and_closes_on_shutdown(self):
+        database = object()
+        self.assertIn(api.startup_mongodb, api.app.router.on_startup)
+        self.assertIn(api.shutdown_mongodb, api.app.router.on_shutdown)
+
+        with (
+            patch.object(
+                api, "connect_to_mongodb", return_value=database
+            ) as connect,
+            patch.object(api, "close_mongodb_connection") as close,
+        ):
+            api.startup_mongodb()
+            self.assertIs(api.app.state.mongodb, database)
+
+            api.shutdown_mongodb()
+
+        connect.assert_called_once_with()
+        close.assert_called_once_with()
+        self.assertIsNone(api.app.state.mongodb)
+
     def test_lead_reads_use_only_the_active_leads_file(self):
         active_leads = [{"company_name": "Current Campaign Prospect"}]
         with patch.object(Path, "exists", return_value=True), patch.object(
@@ -60,6 +81,22 @@ class FastApiTests(unittest.TestCase):
 
         self.assertEqual(leads, active_leads)
         read_csv.assert_called_once_with(api.LEADS_PATH)
+
+    def test_generated_leads_excel_download(self):
+        response = self.client.get("/api/leads/export")
+        self.assertEqual(response.status_code, 404)
+
+        workbook_content = b"generated workbook"
+        api.LEADS_EXCEL_PATH.write_bytes(workbook_content)
+        response = self.client.get("/api/leads/export")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.headers["content-type"],
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        self.assertIn('filename="leads.xlsx"', response.headers["content-disposition"])
+        self.assertEqual(response.content, workbook_content)
 
     def test_frontend_lead_qualification_matches_discovery_threshold(self):
         lead = api._to_frontend_lead(

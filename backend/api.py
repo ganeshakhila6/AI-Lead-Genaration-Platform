@@ -29,6 +29,11 @@ from starlette.responses import FileResponse
 
 from backend import email_agent
 from backend import whatsapp_agent
+from backend.database import (
+    close_mongodb_connection,
+    connect_to_mongodb,
+    get_database,
+)
 from backend.openai_usage import get_usage, record_usage
 
 
@@ -36,6 +41,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIST = ROOT / "frontend" / "dist"
 OUTPUT = ROOT / "data"
 LEADS_PATH = OUTPUT / "leads.csv"
+LEADS_EXCEL_PATH = OUTPUT / "leads.xlsx"
 DRAFTS_PATH = OUTPUT / "email_drafts.csv"
 SEND_LOG_PATH = OUTPUT / "email_send_log.csv"
 WHATSAPP_DRAFTS_PATH = OUTPUT / "whatsapp_drafts.csv"
@@ -973,6 +979,12 @@ def _followup_worker():
 
 
 @app.on_event("startup")
+def startup_mongodb():
+    """Initialize MongoDB when FastAPI starts."""
+    app.state.mongodb = connect_to_mongodb()
+
+
+@app.on_event("startup")
 def start_followup_worker():
     global followup_thread
     configuration = _webhook_configuration()
@@ -1027,6 +1039,23 @@ def list_leads():
     with state_lock:
         leads = _get_leads()
     return {"leads": leads, "total": len(leads)}
+
+
+@app.get("/api/leads/export")
+def download_leads_excel():
+    if not LEADS_EXCEL_PATH.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="No generated leads spreadsheet is available.",
+        )
+    return FileResponse(
+        LEADS_EXCEL_PATH,
+        media_type=(
+            "application/vnd.openxmlformats-officedocument."
+            "spreadsheetml.sheet"
+        ),
+        filename="leads.xlsx",
+    )
 
 
 @app.post("/api/leads/import")
@@ -1955,3 +1984,10 @@ def shutdown_executor():
     if followup_thread and followup_thread.is_alive():
         followup_thread.join(timeout=2)
     job_executor.shutdown(wait=False, cancel_futures=True)
+
+
+@app.on_event("shutdown")
+def shutdown_mongodb():
+    """Close MongoDB when FastAPI stops."""
+    close_mongodb_connection()
+    app.state.mongodb = None

@@ -2055,7 +2055,21 @@ def export_leads(leads, output_dir=None):
     excel_path = os.path.join(destination, "leads.xlsx")
  
     df.to_csv(csv_path, index=False, encoding="utf-8-sig")
-    df.to_excel(excel_path, index=False)
+    excel_columns = [
+        "company_name",
+        "company_name_source_url",
+        "primary_email",
+        "other_emails",
+        "website",
+        "location",
+        "lead_score",
+        "business_type",
+        "industry",
+        "public_phones",
+    ]
+    df.reindex(columns=excel_columns).rename(
+        columns={"primary_email": "Email Address"}
+    ).to_excel(excel_path, index=False)
  
     print("\nFiles generated:")
     print(csv_path)

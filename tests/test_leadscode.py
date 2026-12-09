@@ -67,13 +67,32 @@ class LeadDiscoveryTests(unittest.TestCase):
             )
 
         self.assertEqual([row["company_name"] for row in exported], ["Fresh academy"])
+        self.assertEqual(
+            list(spreadsheet.columns),
+            [
+                "company_name",
+                "company_name_source_url",
+                "Email Address",
+                "other_emails",
+                "website",
+                "location",
+                "lead_score",
+                "business_type",
+                "industry",
+                "public_phones",
+            ],
+        )
         self.assertEqual(spreadsheet["company_name"].tolist(), ["Fresh academy"])
         self.assertEqual(
-            spreadsheet.loc[0, "email_source_details"],
+            spreadsheet["Email Address"].tolist(), ["new@fresh.example"]
+        )
+        self.assertNotIn("primary_email", spreadsheet.columns)
+        self.assertEqual(
+            exported[0]["email_source_details"],
             "new@fresh.example: https://fresh.example/contact",
         )
         self.assertEqual(
-            spreadsheet.loc[0, "phone_source_details"],
+            exported[0]["phone_source_details"],
             "+91 98765 43210: https://fresh.example/contact",
         )
 
