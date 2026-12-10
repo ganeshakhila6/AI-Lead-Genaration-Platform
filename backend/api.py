@@ -1,6 +1,7 @@
 """Local FastAPI bridge for the lead-generation and email-agent workflows."""
 
 from concurrent.futures import ThreadPoolExecutor
+import base64
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import hmac
@@ -9,7 +10,9 @@ import json
 import logging
 import os
 from pathlib import Path
+import secrets
 import threading
+import time
 import uuid
 from urllib.parse import urlsplit
 
@@ -21,11 +24,21 @@ from backend.campaign_brief import (
     extract_campaign_brief,
 )
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
-from starlette.responses import FileResponse
+from pymongo.errors import ServerSelectionTimeoutError
+from starlette.responses import FileResponse, JSONResponse
 
 from backend import email_agent
 from backend import whatsapp_agent
@@ -41,6 +54,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIST = ROOT / "frontend" / "dist"
 OUTPUT = ROOT / "data"
 LEADS_PATH = OUTPUT / "leads.csv"
+LEAD_GROUPS_PATH = OUTPUT / "lead_groups.csv"
 LEADS_EXCEL_PATH = OUTPUT / "leads.xlsx"
 DRAFTS_PATH = OUTPUT / "email_drafts.csv"
 SEND_LOG_PATH = OUTPUT / "email_send_log.csv"
@@ -90,6 +104,8 @@ LEAD_FIELDS = (
     "reason",
     "evidence",
     "public_phones",
+    "phone_updated",
+    "phone_call_feedback",
     "phone_source_details",
     "whatsapp_phone",
     "whatsapp_opt_in",
@@ -97,6 +113,7 @@ LEAD_FIELDS = (
     "whatsapp_consent_timestamp",
     "website_status",
     "search_queries",
+    "search_keyword",
     "google_description",
     "contact_consent",
     "consent_evidence",
@@ -107,6 +124,7 @@ LEAD_FIELDS = (
     "source",
     "campaign_brief",
 )
+LEAD_GROUP_FIELDS = ("group_id", "name", "lead_ids")
 WHATSAPP_DRAFT_FIELDS = (
     "draft_id",
     "primary_email",
@@ -167,7 +185,7 @@ if public_origin and public_origin not in allowed_origins:
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_credentials=False,
+    allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Content-Type"],
 )
@@ -182,9 +200,17 @@ whatsapp_bulk_job_executor = ThreadPoolExecutor(
     max_workers=1, thread_name_prefix="whatsapp-bulk-send"
 )
 whatsapp_bulk_jobs = {}
+group_email_job_lock = threading.Lock()
+group_email_executor = ThreadPoolExecutor(
+    max_workers=1, thread_name_prefix="group-email-send"
+)
+group_email_jobs = {}
 followup_stop_event = threading.Event()
 followup_thread = None
 logger = logging.getLogger(__name__)
+SESSION_COOKIE_NAME = "lead_generation_session"
+SESSION_DURATION_SECONDS = 8 * 60 * 60
+_EPHEMERAL_SESSION_SECRET = secrets.token_bytes(32)
 
 
 class DraftRequest(BaseModel):
@@ -204,6 +230,153 @@ class BulkSendRequest(BaseModel):
 
 class BulkWhatsAppSendRequest(BaseModel):
     confirm: bool
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=254)
+    password: str = Field(min_length=1, max_length=1024)
+
+
+class LeadContactUpdate(BaseModel):
+    phone: str = Field(
+        max_length=500,
+        pattern=r"^(?:\s*|\s*\+?[0-9().\-\s]*[0-9][0-9().\-\s]*)$",
+    )
+    phone_call_feedback: str = Field(max_length=2000)
+
+
+class LeadGroupCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class LeadGroupMembersAdd(BaseModel):
+    lead_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class LeadGroupEmailSend(BaseModel):
+    subject: str = Field(min_length=1, max_length=150)
+    body: str = Field(min_length=1, max_length=5000)
+    confirm: bool
+
+
+def _session_secret() -> bytes:
+    configured_secret = os.getenv("LOGIN_SESSION_SECRET", "").strip()
+    return configured_secret.encode("utf-8") or _EPHEMERAL_SESSION_SECRET
+
+
+def _create_session_token(username: str) -> str:
+    expires_at = int(time.time()) + SESSION_DURATION_SECONDS
+    payload = base64.urlsafe_b64encode(
+        f"{username}\n{expires_at}".encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    signature = hmac.new(
+        _session_secret(), payload.encode("ascii"), sha256
+    ).hexdigest()
+    return f"{payload}.{signature}"
+
+
+def _get_session_username(token: str | None) -> str | None:
+    if not token:
+        return None
+
+    try:
+        payload, signature = token.rsplit(".", 1)
+        expected_signature = hmac.new(
+            _session_secret(), payload.encode("ascii"), sha256
+        ).hexdigest()
+        if not hmac.compare_digest(signature, expected_signature):
+            return None
+
+        encoded_payload = payload + "=" * (-len(payload) % 4)
+        username, expires_at = base64.urlsafe_b64decode(
+            encoded_payload
+        ).decode("utf-8").rsplit("\n", 1)
+        if int(expires_at) <= int(time.time()):
+            return None
+        return username
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+@app.middleware("http")
+async def require_login(request: Request, call_next):
+    path = request.url.path
+    public_auth_paths = {
+        "/api/auth/login",
+        "/api/auth/session",
+        "/api/auth/logout",
+    }
+    if (
+        path.startswith("/api/")
+        and path not in public_auth_paths
+        and request.method != "OPTIONS"
+    ):
+        username = _get_session_username(
+            request.cookies.get(SESSION_COOKIE_NAME)
+        )
+        if username is None:
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Sign in to continue."},
+            )
+        request.state.authenticated_username = username
+    return await call_next(request)
+
+
+@app.post("/api/auth/login")
+def login(payload: LoginRequest, request: Request, response: Response):
+    configured_username = os.getenv("DEMO_LOGIN_USERNAME", "").strip()
+    configured_password = os.getenv("DEMO_LOGIN_PASSWORD", "")
+    if not configured_username or not configured_password:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Demo login is not configured. Set DEMO_LOGIN_USERNAME and "
+                "DEMO_LOGIN_PASSWORD in the backend .env file."
+            ),
+        )
+
+    username_matches = hmac.compare_digest(
+        payload.username.strip().casefold().encode("utf-8"),
+        configured_username.casefold().encode("utf-8"),
+    )
+    password_matches = hmac.compare_digest(
+        payload.password.encode("utf-8"),
+        configured_password.encode("utf-8"),
+    )
+    if not (username_matches & password_matches):
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
+
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=_create_session_token(configured_username),
+        max_age=SESSION_DURATION_SECONDS,
+        httponly=True,
+        secure=request.url.scheme == "https",
+        samesite="strict",
+        path="/",
+    )
+    return {"authenticated": True, "username": configured_username}
+
+
+@app.get("/api/auth/session")
+def auth_session(request: Request):
+    username = _get_session_username(
+        request.cookies.get(SESSION_COOKIE_NAME)
+    )
+    return {"authenticated": username is not None, "username": username}
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request, response: Response):
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        httponly=True,
+        secure=request.url.scheme == "https",
+        samesite="strict",
+        path="/",
+    )
+    return {"authenticated": False}
 
 
 def _read_rows(path):
@@ -345,6 +518,82 @@ def _run_whatsapp_bulk_send(job_id, recipient_emails):
     )
 
 
+def _update_group_email_job(job_id, **updates):
+    with group_email_job_lock:
+        job = group_email_jobs.get(job_id)
+        if job is not None:
+            job.update(updates)
+
+
+def _run_group_email_send(job_id, drafts):
+    for index, draft in enumerate(drafts):
+        try:
+            result = agent_workflows.build_send_graph(email_agent).invoke(
+                {
+                    "drafts": [draft],
+                    "api_key": os.getenv("BREVO_API_KEY", ""),
+                    "sender_email": os.getenv("BREVO_SENDER_EMAIL", ""),
+                    "sender_name": os.getenv("BREVO_SENDER_NAME", ""),
+                    "send_log_path": SEND_LOG_PATH,
+                    "limit": 1,
+                    "outreach_mode": "opted_in",
+                }
+            )
+        except email_agent.EmailAgentError as error:
+            _update_group_email_job(
+                job_id,
+                status="failed",
+                error=str(error),
+                completed_at=datetime.now(timezone.utc).isoformat(),
+                message="Group email sending stopped after a provider or validation error.",
+            )
+            return
+        except Exception as error:
+            logger.exception("Group email sending failed unexpectedly.")
+            _update_group_email_job(
+                job_id,
+                status="failed",
+                error=str(error),
+                completed_at=datetime.now(timezone.utc).isoformat(),
+                message="Group email sending stopped due to a backend error.",
+            )
+            return
+
+        sent = result["sent"]
+        with group_email_job_lock:
+            job = group_email_jobs.get(job_id)
+            if job is not None:
+                job["processed"] += 1
+                job["sent"] += sent
+                if sent == 0:
+                    job["skipped"].append(
+                        {
+                            "company": draft.get("company_name") or "Unknown company",
+                            "reason": (
+                                "The recipient became ineligible or this group email "
+                                "was already attempted."
+                            ),
+                        }
+                    )
+
+        if index + 1 < len(drafts):
+            time.sleep(email_agent.SEND_INTERVAL_SECONDS)
+
+    with group_email_job_lock:
+        job = group_email_jobs.get(job_id)
+        if job is not None:
+            job.update(
+                {
+                    "status": "completed",
+                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                    "message": (
+                        f"Group email completed: {job['sent']} sent, "
+                        f"{len(job['skipped'])} skipped."
+                    ),
+                }
+            )
+
+
 def _contact_key(value):
     return (value or "").strip().lower()
 
@@ -374,6 +623,18 @@ def _lead_row_id(row):
         )
     )
     return _lead_id(row.get("primary_email"), fallback_identity)
+
+
+def _lead_group_lead_ids(group):
+    return json.loads(group.get("lead_ids") or "[]")
+
+
+def _to_frontend_lead_group(group):
+    return {
+        "id": group["group_id"],
+        "name": group["name"],
+        "leadIds": _lead_group_lead_ids(group),
+    }
 
 
 def _to_frontend_lead(
@@ -427,6 +688,13 @@ def _to_frontend_lead(
         "role": (row.get("contact_role") or "").strip() or "Not provided",
         "email": email,
         "phone": (row.get("public_phones") or "").strip(),
+        "phoneUpdated": (
+            str(row.get("phone_updated") or "").strip().casefold() == "true"
+        ),
+        "phoneCallFeedback": (
+            row.get("phone_call_feedback") or ""
+        ).strip(),
+        "searchKeyword": (row.get("search_keyword") or "").strip(),
         "whatsappPhone": (row.get("whatsapp_phone") or "").strip(),
         "whatsappConsent": (
             "Opt-in recorded"
@@ -694,6 +962,7 @@ def _run_discovery(
     targeting_prompt,
     reference_filename,
     reference_content,
+    search_keyword="",
 ):
     try:
         from backend import leadscode
@@ -718,6 +987,7 @@ def _run_discovery(
                 "output_dir": str(OUTPUT),
                 "target_leads": lead_count,
                 "targeting_prompt": targeting_prompt,
+                "search_keyword": search_keyword,
                 "reference_text": reference_text,
                 "progress_callback": report_progress,
             },
@@ -728,6 +998,35 @@ def _run_discovery(
                 generated_leads = node_result["final_leads"]
             with job_lock:
                 jobs[job_id]["message"] = node_result["status"]
+        search_keyword = search_keyword.strip()
+        if search_keyword and generated_leads:
+            generated_ids = {_lead_row_id(lead) for lead in generated_leads}
+            for lead in generated_leads:
+                lead["search_keyword"] = search_keyword
+
+            with state_lock:
+                saved_rows = _read_rows(LEADS_PATH)
+                matched_ids = set()
+                for row in saved_rows:
+                    row_id = _lead_row_id(row)
+                    if row_id in generated_ids:
+                        row["search_keyword"] = search_keyword
+                        matched_ids.add(row_id)
+                if matched_ids:
+                    fields = tuple(
+                        dict.fromkeys(
+                            (
+                                *LEAD_FIELDS,
+                                *(key for row in saved_rows for key in row),
+                            )
+                        )
+                    )
+                    _write_rows(LEADS_PATH, saved_rows, fields)
+                if matched_ids != generated_ids:
+                    logger.warning(
+                        "Could not persist search keyword for %s generated lead(s).",
+                        len(generated_ids - matched_ids),
+                    )
         saved_leads = _get_leads()
         new_lead_count = len(generated_leads)
         if not new_lead_count:
@@ -981,7 +1280,14 @@ def _followup_worker():
 @app.on_event("startup")
 def startup_mongodb():
     """Initialize MongoDB when FastAPI starts."""
-    app.state.mongodb = connect_to_mongodb()
+    try:
+        app.state.mongodb = connect_to_mongodb()
+    except ServerSelectionTimeoutError as error:
+        app.state.mongodb = None
+        logger.warning(
+            "MongoDB is unavailable; continuing with CSV-backed workflows: %s",
+            error,
+        )
 
 
 @app.on_event("startup")
@@ -1041,6 +1347,357 @@ def list_leads():
     return {"leads": leads, "total": len(leads)}
 
 
+@app.get("/api/lead-groups")
+def list_lead_groups():
+    with state_lock:
+        groups = _read_rows(LEAD_GROUPS_PATH)
+    return {"groups": [_to_frontend_lead_group(group) for group in groups]}
+
+
+@app.get("/api/lead-groups/{group_id}")
+def get_lead_group(group_id: str):
+    with state_lock:
+        group = next(
+            (
+                item
+                for item in _read_rows(LEAD_GROUPS_PATH)
+                if item["group_id"] == group_id
+            ),
+            None,
+        )
+        if group is None:
+            raise HTTPException(status_code=404, detail="Group not found.")
+        member_ids = set(_lead_group_lead_ids(group))
+        leads = [
+            lead for lead in _get_leads() if lead["id"] in member_ids
+        ]
+    return {"group": _to_frontend_lead_group(group), "leads": leads}
+
+
+@app.post("/api/lead-groups", status_code=201)
+def create_lead_group(payload: LeadGroupCreate):
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Group name is required.")
+
+    with state_lock:
+        groups = _read_rows(LEAD_GROUPS_PATH)
+        if any(group["name"].casefold() == name.casefold() for group in groups):
+            raise HTTPException(
+                status_code=409,
+                detail="A group with this name already exists.",
+            )
+        group = {
+            "group_id": uuid.uuid4().hex,
+            "name": name,
+            "lead_ids": "[]",
+        }
+        groups.append(group)
+        _write_rows(LEAD_GROUPS_PATH, groups, LEAD_GROUP_FIELDS)
+    return _to_frontend_lead_group(group)
+
+
+@app.post("/api/lead-groups/{group_id}/leads/{lead_id}")
+def add_lead_to_group(group_id: str, lead_id: str):
+    with state_lock:
+        groups = _read_rows(LEAD_GROUPS_PATH)
+        group = next(
+            (item for item in groups if item["group_id"] == group_id),
+            None,
+        )
+        if group is None:
+            raise HTTPException(status_code=404, detail="Group not found.")
+
+        leads = _read_rows(LEADS_PATH)
+        lead = next(
+            (item for item in leads if _lead_row_id(item) == lead_id),
+            None,
+        )
+        if lead is None:
+            raise HTTPException(status_code=404, detail="Lead not found.")
+        if not _contact_key(lead.get("primary_email")):
+            raise HTTPException(
+                status_code=422,
+                detail="This lead has no email address and cannot be added to a group.",
+            )
+
+        lead_ids = _lead_group_lead_ids(group)
+        if lead_id not in lead_ids:
+            lead_ids.append(lead_id)
+            group["lead_ids"] = json.dumps(lead_ids)
+            _write_rows(LEAD_GROUPS_PATH, groups, LEAD_GROUP_FIELDS)
+    return _to_frontend_lead_group(group)
+
+
+@app.delete("/api/lead-groups/{group_id}/leads/{lead_id}")
+def remove_lead_from_group(group_id: str, lead_id: str):
+    with state_lock:
+        groups = _read_rows(LEAD_GROUPS_PATH)
+        group = next(
+            (item for item in groups if item["group_id"] == group_id),
+            None,
+        )
+        if group is None:
+            raise HTTPException(status_code=404, detail="Group not found.")
+
+        lead_ids = _lead_group_lead_ids(group)
+        remaining_lead_ids = [
+            member_id for member_id in lead_ids if member_id != lead_id
+        ]
+        if remaining_lead_ids != lead_ids:
+            group["lead_ids"] = json.dumps(remaining_lead_ids)
+            _write_rows(LEAD_GROUPS_PATH, groups, LEAD_GROUP_FIELDS)
+    return _to_frontend_lead_group(group)
+
+
+@app.post("/api/lead-groups/{group_id}/members")
+def add_leads_to_group(group_id: str, payload: LeadGroupMembersAdd):
+    with state_lock:
+        groups = _read_rows(LEAD_GROUPS_PATH)
+        group = next(
+            (item for item in groups if item["group_id"] == group_id),
+            None,
+        )
+        if group is None:
+            raise HTTPException(status_code=404, detail="Group not found.")
+
+        leads_by_id = {
+            _lead_row_id(lead): lead for lead in _read_rows(LEADS_PATH)
+        }
+        requested_ids = list(dict.fromkeys(payload.lead_ids))
+        if any(lead_id not in leads_by_id for lead_id in requested_ids):
+            raise HTTPException(
+                status_code=404,
+                detail="One or more selected leads no longer exist.",
+            )
+        if any(
+            not _contact_key(leads_by_id[lead_id].get("primary_email"))
+            for lead_id in requested_ids
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "One or more selected leads have no email address and "
+                    "cannot be added to a group."
+                ),
+            )
+
+        lead_ids = _lead_group_lead_ids(group)
+        updated_lead_ids = list(dict.fromkeys([*lead_ids, *requested_ids]))
+        if updated_lead_ids != lead_ids:
+            group["lead_ids"] = json.dumps(updated_lead_ids)
+            _write_rows(LEAD_GROUPS_PATH, groups, LEAD_GROUP_FIELDS)
+    return _to_frontend_lead_group(group)
+
+
+@app.post("/api/lead-groups/{group_id}/send-email", status_code=202)
+def send_lead_group_email(group_id: str, payload: LeadGroupEmailSend):
+    if not payload.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit confirmation is required to send group email.",
+        )
+    subject_template = payload.subject.strip()
+    body_template = payload.body.strip()
+    if not subject_template or not body_template:
+        raise HTTPException(
+            status_code=422,
+            detail="A non-empty email subject and body are required.",
+        )
+    if not os.getenv("BREVO_API_KEY") or not os.getenv("BREVO_SENDER_EMAIL"):
+        raise HTTPException(
+            status_code=503,
+            detail="Set BREVO_API_KEY and BREVO_SENDER_EMAIL in the backend .env before sending.",
+        )
+
+    with group_email_job_lock:
+        if any(
+            job.get("group_id") == group_id and job.get("status") == "running"
+            for job in group_email_jobs.values()
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="A group email send is already running for this group.",
+            )
+
+        with state_lock:
+            groups = _read_rows(LEAD_GROUPS_PATH)
+            group = next(
+                (item for item in groups if item["group_id"] == group_id),
+                None,
+            )
+            if group is None:
+                raise HTTPException(status_code=404, detail="Group not found.")
+
+            leads_by_id = {
+                _lead_row_id(lead): lead for lead in _read_rows(LEADS_PATH)
+            }
+            send_log = _read_rows(SEND_LOG_PATH)
+            suppressed_emails = {
+                _contact_key(row.get("email"))
+                for row in send_log
+                if row.get("status") in email_agent.SUPPRESSION_STATUSES
+            }
+            skipped = []
+            eligible_drafts = []
+            seen_emails = set()
+            seen_unsubscribe_urls = set()
+
+            for lead_id in _lead_group_lead_ids(group):
+                lead = leads_by_id.get(lead_id)
+                if lead is None:
+                    skipped.append(
+                        {
+                            "company": "Unknown company",
+                            "reason": "The lead is no longer available.",
+                        }
+                    )
+                    continue
+                company = (
+                    (lead.get("company_name") or "").strip() or "Unknown company"
+                )
+                email = (lead.get("primary_email") or "").strip()
+                if not email:
+                    skipped.append(
+                        {"company": company, "reason": "No email address is available."}
+                    )
+                    continue
+
+                try:
+                    email = email_agent.validate_email(email)
+                except email_agent.EmailAgentError as error:
+                    skipped.append({"company": company, "reason": str(error)})
+                    continue
+
+                normalized_email = _contact_key(email)
+                if normalized_email in suppressed_emails:
+                    skipped.append(
+                        {"company": company, "reason": "Recipient is suppressed."}
+                    )
+                    continue
+
+                draft = {
+                    **lead,
+                    "primary_email": email,
+                    "draft_id": sha256(
+                        (
+                            f"{group_id}\n{lead_id}\n"
+                            f"{subject_template}\n{body_template}"
+                        ).encode("utf-8")
+                    ).hexdigest()[:32],
+                    "subject": subject_template,
+                    "text_content": body_template,
+                    "approved_to_send": "true",
+                    "outreach_type": "opted_in",
+                }
+                try:
+                    email_agent.validate_contact(
+                        draft,
+                        require_approval=True,
+                        outreach_mode="opted_in",
+                    )
+                except email_agent.EmailAgentError as error:
+                    skipped.append({"company": company, "reason": str(error)})
+                    continue
+                if normalized_email in seen_emails:
+                    skipped.append(
+                        {
+                            "company": company,
+                            "reason": "This email address is duplicated in the group.",
+                        }
+                    )
+                    continue
+                unsubscribe_url = (draft.get("unsubscribe_url") or "").strip()
+                if unsubscribe_url in seen_unsubscribe_urls:
+                    skipped.append(
+                        {
+                            "company": company,
+                            "reason": "The unsubscribe link must be unique per recipient.",
+                        }
+                    )
+                    continue
+                seen_emails.add(normalized_email)
+                seen_unsubscribe_urls.add(unsubscribe_url)
+                eligible_drafts.append(draft)
+
+            if eligible_drafts:
+                existing_drafts = _read_rows(DRAFTS_PATH)
+                new_by_id = {
+                    draft["draft_id"]: draft for draft in eligible_drafts
+                }
+                retained_drafts = [
+                    draft
+                    for draft in existing_drafts
+                    if draft.get("draft_id") not in new_by_id
+                ]
+                _write_rows(
+                    DRAFTS_PATH,
+                    [*retained_drafts, *eligible_drafts],
+                    DRAFT_FIELDS,
+                )
+
+        job_id = str(uuid.uuid4())
+        created_at = datetime.now(timezone.utc).isoformat()
+        job = {
+            "job_id": job_id,
+            "group_id": group_id,
+            "group_name": group["name"],
+            "status": "running" if eligible_drafts else "completed",
+            "message": (
+                "Group email send started."
+                if eligible_drafts
+                else "No eligible recipients were found; no emails were sent."
+            ),
+            "total": len(eligible_drafts),
+            "processed": 0,
+            "sent": 0,
+            "skipped": skipped,
+            "error": "",
+            "created_at": created_at,
+        }
+        if not eligible_drafts:
+            job["completed_at"] = created_at
+        group_email_jobs[job_id] = job
+        if eligible_drafts:
+            group_email_executor.submit(
+                _run_group_email_send,
+                job_id,
+                eligible_drafts,
+            )
+    return dict(job)
+
+
+@app.get("/api/lead-group-email-jobs/{job_id}")
+def get_lead_group_email_job(job_id: str):
+    with group_email_job_lock:
+        job = group_email_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Group email job not found.")
+        return dict(job)
+
+
+@app.patch("/api/leads/{lead_id}/contact-details")
+def update_lead_contact_details(lead_id: str, payload: LeadContactUpdate):
+    with state_lock:
+        leads = _read_rows(LEADS_PATH)
+        for lead in leads:
+            if _lead_row_id(lead) != lead_id:
+                continue
+
+            phone = payload.phone.strip()
+            current_phone = (lead.get("public_phones") or "").strip()
+            if phone != current_phone:
+                lead["public_phones"] = phone
+                lead["phone_updated"] = "true"
+            lead["phone_call_feedback"] = payload.phone_call_feedback.strip()
+
+            fieldnames = tuple(dict.fromkeys((*lead.keys(), *LEAD_FIELDS)))
+            _write_rows(LEADS_PATH, leads, fieldnames)
+            return _to_frontend_lead(lead)
+
+    raise HTTPException(status_code=404, detail="Lead not found.")
+
+
 @app.get("/api/leads/export")
 def download_leads_excel():
     if not LEADS_EXCEL_PATH.is_file():
@@ -1085,6 +1742,7 @@ async def import_leads(
 async def start_lead_discovery(
     lead_count: int = Form(default=20, ge=1, le=MAX_DISCOVERY_COUNT),
     targeting_prompt: str = Form(default="", max_length=MAX_TARGETING_PROMPT_CHARS),
+    search_keyword: str = Form(default="", max_length=80),
     reference_file: UploadFile | None = File(default=None),
 ):
     if not os.getenv("SERPER_API_KEY") or not os.getenv("OPENAI_API_KEY"):
@@ -1138,15 +1796,29 @@ async def start_lead_discovery(
             "status": "running",
             "message": f"Lead discovery started for up to {lead_count} leads.",
             "requested_lead_count": lead_count,
+            "search_keyword": search_keyword.strip(),
             "started_at": datetime.now(timezone.utc).isoformat(),
         }
+        targeting_prompt = targeting_prompt.strip()
+        search_keyword = search_keyword.strip()
+        if search_keyword:
+            targeting_prompt = "\n".join(
+                filter(
+                    None,
+                    (
+                        targeting_prompt,
+                        f"Search keyword: {search_keyword}",
+                    ),
+                )
+            )
         job_executor.submit(
             _run_discovery,
             job_id,
             lead_count,
-            targeting_prompt.strip(),
+            targeting_prompt,
             reference_filename,
             reference_content,
+            search_keyword,
         )
     return dict(jobs[job_id])
 

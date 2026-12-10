@@ -143,7 +143,7 @@ function SettingsDialog({ onClose }) {
   );
 }
 
-export default function MainLayout() {
+export default function MainLayout({ username, onLogout }) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -185,6 +185,8 @@ export default function MainLayout() {
           <Header
             onOpenMobileMenu={() => setMobileOpen(true)}
             apiConnected={apiConnected}
+            username={username}
+            onLogout={onLogout}
           />
           <main className="mx-auto w-full max-w-[1500px] px-4 py-6 sm:px-7 sm:py-8">
             <Outlet />

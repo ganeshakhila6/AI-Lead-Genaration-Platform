@@ -53,6 +53,7 @@ class LeadDiscoveryGraphTests(unittest.TestCase):
             def export_leads(leads, output_dir=None):
                 events.append("export")
                 assert len(leads) == 1
+                assert leads[0]["search_keyword"] == "music"
                 assert output_dir == "test-output"
 
         result = agent_workflows.build_lead_discovery_graph(LeadAgent).invoke(
@@ -60,6 +61,7 @@ class LeadDiscoveryGraphTests(unittest.TestCase):
                 "output_dir": "test-output",
                 "target_leads": 1,
                 "targeting_prompt": "target companies",
+                "search_keyword": "music",
                 "reference_text": "Reference document facts",
             }
         )

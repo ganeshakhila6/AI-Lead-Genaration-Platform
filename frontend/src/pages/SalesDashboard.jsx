@@ -286,6 +286,7 @@ export default function SalesDashboard() {
 
   async function handleDiscoverLeads({
     leadCount,
+    searchKeyword,
     targetingPrompt,
     referenceFile,
   }) {
@@ -307,6 +308,7 @@ export default function SalesDashboard() {
         data: (() => {
           const form = new FormData();
           form.append("lead_count", String(leadCount));
+          form.append("search_keyword", searchKeyword);
           form.append("targeting_prompt", targetingPrompt);
           if (referenceFile) form.append("reference_file", referenceFile);
           return form;

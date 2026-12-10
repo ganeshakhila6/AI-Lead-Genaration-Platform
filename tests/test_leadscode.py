@@ -47,6 +47,7 @@ class LeadDiscoveryTests(unittest.TestCase):
             "domain": "fresh.example",
             "primary_email": "new@fresh.example",
             "company_name_source_url": "https://fresh.example/",
+            "search_keyword": "music",
             "email_source_details": (
                 "new@fresh.example: https://fresh.example/contact"
             ),
@@ -79,10 +80,14 @@ class LeadDiscoveryTests(unittest.TestCase):
                 "lead_score",
                 "business_type",
                 "industry",
+                "search_keyword",
                 "public_phones",
+                "phone_updated",
+                "phone_call_feedback",
             ],
         )
         self.assertEqual(spreadsheet["company_name"].tolist(), ["Fresh academy"])
+        self.assertEqual(spreadsheet["search_keyword"].tolist(), ["music"])
         self.assertEqual(
             spreadsheet["Email Address"].tolist(), ["new@fresh.example"]
         )
@@ -215,6 +220,43 @@ class LeadDiscoveryTests(unittest.TestCase):
                 ),
             ),
             "",
+        )
+
+    def test_company_name_prefers_brand_logo_over_keyword_filled_page_title(self):
+        homepage = """
+            <html>
+              <head>
+                <title>Best Interior Design Company Hyderabad | Free
+                  Consultation - Nifty Interio</title>
+              </head>
+              <body>
+                <header>
+                  <img alt="Nifty Interio Logo (300x106)" src="/logo.png">
+                </header>
+                <h1>A design so unique, it was created for you</h1>
+              </body>
+            </html>
+        """
+
+        with (
+            patch.object(leadscode, "fetch_html", return_value=homepage),
+            patch.object(leadscode, "google_search", return_value=[]),
+        ):
+            company = leadscode.extract_website_information(
+                {
+                    "website": "https://www.niftyinterio.com/",
+                    "domain": "niftyinterio.com",
+                    "company_title": (
+                        "Best Interior Design Company Hyderabad | Free "
+                        "Consultation - Nifty Interio"
+                    ),
+                }
+            )
+
+        self.assertEqual(company["company_name"], "Nifty Interio")
+        self.assertEqual(
+            company["company_name_source_url"],
+            "https://www.niftyinterio.com/",
         )
 
     def test_company_name_extraction_prefers_visible_brand_over_home_or_seo_title(self):
@@ -883,12 +925,32 @@ class LeadDiscoveryTests(unittest.TestCase):
     def test_extract_phones_accepts_international_formats(self):
         phones = leadscode.extract_phones(
             "Call +1 (555) 010-1234, +44 20 7946 0958, "
-            "or 98765-43210; extension 123."
+            "or 98765-43210; +91 98765 43210 ext. 123456."
         )
 
         self.assertEqual(
             phones,
-            {"+1 (555) 010-1234", "+44 20 7946 0958", "98765-43210"},
+            {
+                "+1 (555) 010-1234",
+                "+44 20 7946 0958",
+                "98765-43210",
+                "+91 98765 43210 ext. 123456",
+            },
+        )
+
+    def test_extract_phones_accepts_parenthesized_codes_and_unicode_separators(self):
+        phones = leadscode.extract_phones(
+            "(49) 30 1234 5678; +44\u202f20\u202f7946\u202f0958; "
+            "+81 3\u20111234\u20115678"
+        )
+
+        self.assertEqual(
+            phones,
+            {
+                "(49) 30 1234 5678",
+                "+44 20 7946 0958",
+                "+81 3-1234-5678",
+            },
         )
 
     def test_requested_count_controls_search_candidate_pool(self):

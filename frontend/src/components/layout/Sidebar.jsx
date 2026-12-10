@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Gauge,
   LayoutDashboard,
+  List,
   Settings,
   X,
 } from "lucide-react";
@@ -14,6 +15,7 @@ import { apiRequest } from "../../services/api.js";
 
 const navigation = [
   { label: "Sales Dashboard", to: "/sales", icon: LayoutDashboard },
+  { label: "Generated Leads", to: "/leads", icon: List },
   { label: "Monitoring Dashboard", to: "/monitoring", icon: Activity },
 ];
 

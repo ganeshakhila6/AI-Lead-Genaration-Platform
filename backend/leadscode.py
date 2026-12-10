@@ -3,6 +3,7 @@ import re
 import json
 import argparse
 import sys
+import unicodedata
 from hashlib import sha256
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -702,7 +703,7 @@ def discover_companies(
 
     # Search indexed local-business directories independently from official websites.
     # The domains remain blocked in is_valid_domain(), so directory pages are never
-    # misclassified as the academy's own website.
+    # misclassified as the business's own website.
     directory_errors = []
     directory_queries = []
     base_queries = queries[:2] or queries[:1]
@@ -1076,6 +1077,41 @@ def _clean_business_name(value):
     return value
 
 
+def _logo_company_name(soup):
+    for element in soup.find_all(["a", "img", "svg"]):
+        labels = [
+            str(element.get(attribute) or "").strip()
+            for attribute in ("alt", "title", "aria-label")
+        ]
+        labels.append(element.get_text(" ", strip=True))
+        classes = element.get("class", [])
+        if isinstance(classes, str):
+            classes = [classes]
+        logo_context = " ".join(
+            labels + classes + [str(element.get("id") or "")]
+        ).casefold()
+        if "logo" not in logo_context:
+            continue
+
+        for label in labels:
+            candidate = re.sub(
+                r"\s+logo(?:\s*\([^)]*\))?\s*$",
+                "",
+                label,
+                flags=re.I,
+            )
+            candidate = re.sub(
+                r"^\s*logo\s+(?:for\s+)?",
+                "",
+                candidate,
+                flags=re.I,
+            )
+            cleaned = _clean_business_name(candidate)
+            if cleaned:
+                return cleaned
+    return ""
+
+
 def _website_company_name(raw_html, fallback=""):
     soup = BeautifulSoup(raw_html, "html.parser")
     structured_names = _extract_jsonld_values(raw_html, "name")
@@ -1089,6 +1125,10 @@ def _website_company_name(raw_html, fallback=""):
         cleaned = _clean_business_name(site_name.get("content", ""))
         if cleaned:
             return cleaned
+
+    logo_name = _logo_company_name(soup)
+    if logo_name:
+        return logo_name
 
     page_title = soup.title.get_text(" ", strip=True) if soup.title else ""
     cleaned_title = _clean_business_name(page_title)
@@ -1220,9 +1260,12 @@ def extract_emails_from_html(raw_html):
  
  
 def extract_phones(text):
+    text = unicodedata.normalize("NFKC", str(text or ""))
+    text = re.sub(r"[\u2010-\u2015\u2212]", "-", text)
     candidates = re.finditer(
-        r"(?<!\w)(?P<number>\+?\d(?:[\d \t()./-]*\d)?"
-        r"(?:[ \t]*(?:ext\.?|x)[ \t]*\d{1,6})?)(?!\w)",
+        r"(?<!\w)(?P<number>\+?(?:\(\d{1,4}\)|\d)"
+        r"(?:[\d \t()./-]*\d)?)"
+        r"(?:[ \t]*(?:ext\.?|x)[ \t]*\d{1,6})?(?!\w)",
         text,
         flags=re.I,
     )
@@ -1231,7 +1274,7 @@ def extract_phones(text):
         number = candidate.group("number")
         digit_count = sum(character.isdigit() for character in number)
         if 7 <= digit_count <= 15:
-            phones.add(number.strip())
+            phones.add(candidate.group(0).strip())
     return phones
 
 
@@ -2065,7 +2108,10 @@ def export_leads(leads, output_dir=None):
         "lead_score",
         "business_type",
         "industry",
+        "search_keyword",
         "public_phones",
+        "phone_updated",
+        "phone_call_feedback",
     ]
     df.reindex(columns=excel_columns).rename(
         columns={"primary_email": "Email Address"}
