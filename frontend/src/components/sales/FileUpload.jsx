@@ -94,9 +94,10 @@ export default function FileUpload({
   const inputRef = useRef(null);
   const [files, setFiles] = useState([]);
   const [leadCount, setLeadCount] = useState("20");
-  const [selectedState, setSelectedState] = useState("Telangana");
-  const [selectedCity, setSelectedCity] = useState("Hyderabad");
+  const [selectedState, setSelectedState] = useState("");
+  const [selectedCity, setSelectedCity] = useState("");
   const [targetingPrompt, setTargetingPrompt] = useState("");
+  const [searchKeyword, setSearchKeyword] = useState("");
   const [dragging, setDragging] = useState(false);
   const [preview, setPreview] = useState(null);
   const [previewUrl, setPreviewUrl] = useState("");
@@ -277,7 +278,8 @@ export default function FileUpload({
               Where should we search?
             </h3>
             <p className="mt-1 text-[10px] leading-4 text-slate-500">
-              This location is added to the discovery search criteria.
+              Leave this blank to use the campaign brief, or choose a location
+              to narrow the search.
             </p>
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <div>
@@ -293,10 +295,11 @@ export default function FileUpload({
                   onChange={(event) => {
                     const nextState = event.target.value;
                     setSelectedState(nextState);
-                    setSelectedCity(indiaLocations[nextState][0]);
+                    setSelectedCity("");
                   }}
                   value={selectedState}
                 >
+                  <option value="">Use campaign brief</option>
                   {Object.keys(indiaLocations)
                     .sort((left, right) => left.localeCompare(right))
                     .map((state) => (
@@ -315,11 +318,15 @@ export default function FileUpload({
                 </label>
                 <select
                   className="h-10 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-100"
+                  disabled={!selectedState}
                   id="lead-city"
                   onChange={(event) => setSelectedCity(event.target.value)}
                   value={selectedCity}
                 >
-                  {[...indiaLocations[selectedState]]
+                  <option value="">
+                    {selectedState ? "Select a city" : "Choose a state first"}
+                  </option>
+                  {[...(indiaLocations[selectedState] ?? [])]
                     .sort((left, right) => left.localeCompare(right))
                     .map((city) => (
                       <option key={city} value={city}>
@@ -330,8 +337,7 @@ export default function FileUpload({
               </div>
             </div>
             <p className="mt-2 text-[10px] leading-4 text-slate-500">
-              Select a state first. The city list is limited to that state and
-              is applied automatically.
+              Selecting a city overrides the location in the campaign brief.
             </p>
           </div>
         </div>
@@ -371,7 +377,7 @@ export default function FileUpload({
                     <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-slate-500">
                       {formatSize(file.size)}
                       <span className="text-slate-300">•</span>
-                      {["pdf", "jpg", "jpeg"].includes(extensionOf(file.name))
+                      {isCampaignBrief(file)
                         ? "Ready as campaign brief"
                         : "Ready to import"}
                     </span>
@@ -398,7 +404,7 @@ export default function FileUpload({
           </ul>
         )}
 
-        <div className="mt-5 grid gap-4 sm:grid-cols-[minmax(0,1fr)_180px]">
+        <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,1fr)_220px_180px]">
           <div>
             <label
               className="mb-1.5 block text-xs font-medium text-slate-700"
@@ -411,12 +417,32 @@ export default function FileUpload({
               id="lead-targeting-prompt"
               maxLength={2000}
               onChange={(event) => setTargetingPrompt(event.target.value)}
-              placeholder="Optional: Add specific industries, company traits, or exclusions."
+              placeholder="Optional: Add company traits, buyer criteria, or exclusions."
               value={targetingPrompt}
             />
             <p className="mt-1 text-[10px] text-slate-500">
-              Describe the industry and lead qualities you want. The selected
-              location is applied automatically.
+              The uploaded brief defines the offering and ideal buyer. Add
+              extra criteria here or choose a location above.
+            </p>
+          </div>
+          <div>
+            <label
+              className="mb-1.5 block text-xs font-medium text-slate-700"
+              htmlFor="lead-search-keyword"
+            >
+              Search keyword / category
+            </label>
+            <input
+              className="h-10 w-full rounded-lg border border-line px-3 text-xs text-ink outline-none placeholder:text-slate-400 focus:border-brand-500 focus:ring-2 focus:ring-brand-100"
+              id="lead-search-keyword"
+              maxLength={80}
+              onChange={(event) => setSearchKeyword(event.target.value)}
+              placeholder="e.g. interior, music"
+              required
+              value={searchKeyword}
+            />
+            <p className="mt-1 text-[10px] text-slate-500">
+              Used to search and group this batch of leads.
             </p>
           </div>
           <div>
@@ -608,6 +634,7 @@ export default function FileUpload({
                 !Number.isInteger(Number(leadCount)) ||
                 Number(leadCount) < 1 ||
                 Number(leadCount) > 100 ||
+                !searchKeyword.trim() ||
                 !files.some(isCampaignBrief)
               }
               onClick={() => {
@@ -618,8 +645,11 @@ export default function FileUpload({
                 );
                 onGenerateLeads({
                   leadCount: Number(leadCount),
+                  searchKeyword: searchKeyword.trim(),
                   targetingPrompt: [
-                    `Location: ${selectedCity}, ${selectedState}.`,
+                    selectedState && selectedCity
+                      ? `Location: ${selectedCity}, ${selectedState}.`
+                      : "",
                     targetingPrompt.trim(),
                   ]
                     .filter(Boolean)

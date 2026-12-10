@@ -51,6 +51,20 @@ are not merged into the dashboard. CSV/XLSX files can also be imported as
 existing contacts, but those contacts need campaign-brief context before drafts
 can be generated. The FastAPI service uses CSV audit files and enforces consent,
 suppression, approval, and duplicate-send checks.
+When generating leads, enter a search keyword (for example, `interior` or
+`music`). It is used in the search and saved with the leads as their category.
+The Generated Leads tab can filter by those categories. Older and imported
+leads without a keyword appear under Uncategorized. Phone numbers are static
+until Edit is clicked; save changes to mark an updated number with `(edited)`.
+The Phone Call Feedback field is also saved with each lead. Create named groups
+in Generated Leads, select one or more company checkboxes, and use **Add to
+group** to choose where to assign them. Leads without an email address show
+**No email** and cannot be selected or added. Select a group to view its
+members, remove individual leads from that group, or open **Send email** to
+compose one shared message for all eligible members. The content is sent
+unchanged, with separate recipient deliveries to protect addresses and
+preserve each person's consent and unsubscribe checks. Skipped recipients are
+reported. Group names and assignments are stored in `data/lead_groups.csv`.
 Lead discovery uses brief- and location-derived web searches plus Google Maps
 listings, so a prospect can be included even when Maps does not list a website.
 Matching public search results (including directory listings) are checked for
@@ -68,7 +82,9 @@ does not verify mailbox deliverability.
 Company names prefer structured data and visible page branding or legal names
 over generic homepage labels and keyword-heavy SEO titles. Phone-only listings
 are retained, but email-draft actions are unavailable until an email address
-is found. Results are conservatively deduplicated using place IDs, website
+is found. Phone extraction supports international calling codes, including
+parenthesized codes and common Unicode spacing and dash characters. Results are
+conservatively deduplicated using place IDs, website
 domains, contact details, and exact name/address matches. The export includes
 source URLs for the company name, email, and phone, along with Maps listing
 URLs and the listed address when available. Missing contact details remain
@@ -96,7 +112,8 @@ preview. Keep the access token private. The app does not create or approve
 Meta templates or send messages without an explicit user action. Incoming
 WhatsApp replies are not handled.
 
-The API is intended for local development and has no user authentication. The
+The API is intended for local development and requires a login for dashboard
+and data endpoints. Brevo webhooks use their own token authentication. The
 `0.0.0.0` binding allows trusted devices on the same LAN to reach it; do not
 expose it directly to the public internet. Live Brevo metrics and automatic follow-ups remain unavailable until
 the application is deployed behind a secured, publicly reachable HTTPS
@@ -120,11 +137,17 @@ and Brevo delivery.
 
 1. Install the packages with `python -m pip install -r requirements.txt`.
 2. Copy `.env.example` to `.env` and set your Serper, OpenAI, and Brevo
-   credentials. Set `MONGODB_URI` and `MONGODB_DATABASE`, and make sure MongoDB
-   is reachable before starting the API. Configure a sender address verified
-   in Brevo. For WhatsApp, configure the Meta Cloud API credentials and an
-   approved template as described above. For local development, keep webhook
-   and automatic-follow-up settings disabled.
+   credentials. The current API workflows use CSV files, so they can start
+   without MongoDB; if MongoDB is configured but unreachable, startup continues
+   with a warning. Configure a sender address verified in Brevo. For WhatsApp,
+   configure the Meta Cloud API credentials and an approved template as
+   described above. For local development, keep webhook and automatic-follow-up
+   settings disabled.
+    The demo login is `marketing@demo.local` with password
+    `WelcomeDemo2026!`. These shared demo credentials are for local testing only;
+    replace them before allowing other devices or users to access the app. Set
+    `LOGIN_SESSION_SECRET` to a random secret when running multiple backend
+    workers so signed login sessions remain valid across workers.
    To show live organization-level OpenAI requests, token usage, and costs in
    the sidebar, optionally set an OpenAI Admin API key as
    `OPENAI_ADMIN_KEY`. Keep this key on the backend only. Without it, the
@@ -288,9 +311,10 @@ hard bounces, invalid addresses, spam reports, and unsubscribes are added to
 the suppression log.
 
 Deploy the backend behind a secured HTTPS endpoint before configuring webhooks.
-This API has no general user authentication: do not make the entire API
-publicly accessible. Restrict access at the deployment proxy/firewall and
-allow Brevo callbacks only to the webhook paths. Set `BREVO_WEBHOOK_PUBLIC_URL`
+Dashboard and data API endpoints require the configured login. Restrict access
+at the deployment proxy/firewall and allow Brevo callbacks only to the webhook
+paths; webhook routes continue to use their dedicated bearer-in-path tokens.
+Set `BREVO_WEBHOOK_PUBLIC_URL`
 to the public HTTPS base URL, then create a random
 `BREVO_EVENT_WEBHOOK_TOKEN` and register this URL in Brevo's transactional
 webhook settings, selecting the event types above:

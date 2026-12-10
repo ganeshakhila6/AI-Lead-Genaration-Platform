@@ -18,6 +18,7 @@ class LeadDiscoveryState(TypedDict, total=False):
     output_dir: str
     target_leads: int
     targeting_prompt: str
+    search_keyword: str
     reference_text: str
     progress_callback: Callable[[str], None]
     status: str
@@ -137,6 +138,10 @@ def build_lead_discovery_graph(lead_agent=None):
         }
 
     def export(state: LeadDiscoveryState):
+        search_keyword = state.get("search_keyword", "").strip()
+        if search_keyword:
+            for lead in state["final_leads"]:
+                lead["search_keyword"] = search_keyword
         lead_agent.export_leads(
             state["final_leads"], state.get("output_dir", DEFAULT_OUTPUT_DIR)
         )
