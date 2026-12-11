@@ -2,6 +2,11 @@ import { LogOut, Menu } from "lucide-react";
 import { useLocation } from "react-router-dom";
 
 const pageTitles = {
+  "/hr": {
+    eyebrow: "TALENT WORKSPACE",
+    title: "HR Dashboard",
+    description: "Manage open roles and review candidate profiles.",
+  },
   "/sales": {
     eyebrow: "WORKSPACE",
     title: "Sales Dashboard",

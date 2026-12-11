@@ -16,27 +16,33 @@ const GroupCompaniesPage = lazy(
   () => import("./pages/GroupCompaniesPage.jsx"),
 );
 const GroupEmailPage = lazy(() => import("./pages/GroupEmailPage.jsx"));
+const HrDashboard = lazy(() => import("./pages/HrDashboard.jsx"));
 
 export default function App() {
-  const [session, setSession] = useState({ loading: true, username: null });
+  const [session, setSession] = useState({
+    loading: true,
+    username: null,
+    role: null,
+  });
 
   useEffect(() => {
     let active = true;
     apiRequest({ method: "get", url: "/api/auth/session" })
-      .then(({ authenticated, username }) => {
+      .then(({ authenticated, username, role }) => {
         if (active) {
           setSession({
             loading: false,
             username: authenticated ? username : null,
+            role: authenticated ? role : null,
           });
         }
       })
       .catch(() => {
-        if (active) setSession({ loading: false, username: null });
+        if (active) setSession({ loading: false, username: null, role: null });
       });
 
     const handleExpiredSession = () =>
-      setSession({ loading: false, username: null });
+      setSession({ loading: false, username: null, role: null });
     window.addEventListener("auth:expired", handleExpiredSession);
     return () => {
       active = false;
@@ -48,7 +54,7 @@ export default function App() {
     try {
       await apiRequest({ method: "post", url: "/api/auth/logout" });
     } finally {
-      setSession({ loading: false, username: null });
+      setSession({ loading: false, username: null, role: null });
     }
   }, []);
 
@@ -64,12 +70,14 @@ export default function App() {
   if (!session.username) {
     return (
       <LoginPage
-        onAuthenticated={(username) =>
-          setSession({ loading: false, username })
+        onAuthenticated={(username, role) =>
+          setSession({ loading: false, username, role })
         }
       />
     );
   }
+
+  const isHr = session.role === "hr";
 
   return (
     <Suspense
@@ -83,22 +91,58 @@ export default function App() {
       <Routes>
         <Route
           element={
-            <MainLayout username={session.username} onLogout={handleLogout} />
+            <MainLayout
+              username={session.username}
+              role={session.role}
+              onLogout={handleLogout}
+            />
           }
         >
-          <Route index element={<Navigate to="/sales" replace />} />
-          <Route path="/sales" element={<SalesDashboard />} />
+          <Route
+            index
+            element={
+              <Navigate
+                to={isHr ? "/hr" : "/sales"}
+                replace
+              />
+            }
+          />
+          <Route
+            path="/hr"
+            element={isHr ? <HrDashboard /> : <Navigate to="/sales" replace />}
+          />
+          <Route
+            path="/sales"
+            element={isHr ? <Navigate to="/hr" replace /> : <SalesDashboard />}
+          />
           <Route
             path="/leads/groups/:groupId/email"
-            element={<GroupEmailPage />}
+            element={
+              isHr ? <Navigate to="/hr" replace /> : <GroupEmailPage />
+            }
           />
           <Route
             path="/leads/groups/:groupId"
-            element={<GroupCompaniesPage />}
+            element={
+              isHr ? <Navigate to="/hr" replace /> : <GroupCompaniesPage />
+            }
           />
-          <Route path="/leads" element={<GeneratedLeadsPage />} />
-          <Route path="/monitoring" element={<MonitoringDashboard />} />
-          <Route path="*" element={<Navigate to="/sales" replace />} />
+          <Route
+            path="/leads"
+            element={
+              isHr ? <Navigate to="/hr" replace /> : <GeneratedLeadsPage />
+            }
+          />
+          <Route
+            path="/monitoring"
+            element={
+              isHr ? <Navigate to="/hr" replace /> : <MonitoringDashboard />
+            }
+          />
+          <Route
+            path="*"
+            element={<Navigate to={isHr ? "/hr" : "/sales"} replace />}
+          />
         </Route>
       </Routes>
     </Suspense>

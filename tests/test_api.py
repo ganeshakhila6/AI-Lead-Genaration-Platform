@@ -21,6 +21,8 @@ class FastApiTests(unittest.TestCase):
             {
                 "DEMO_LOGIN_USERNAME": "marketing@demo.local",
                 "DEMO_LOGIN_PASSWORD": "WelcomeDemo2026!",
+                "HR_DEMO_LOGIN_USERNAME": "hr@demo.local",
+                "HR_DEMO_LOGIN_PASSWORD": "HireDemo2026!",
             },
         )
         self.auth_environment.start()
@@ -73,7 +75,7 @@ class FastApiTests(unittest.TestCase):
         self.assertEqual(client.get("/api/leads").status_code, 401)
         self.assertEqual(
             client.get("/api/auth/session").json(),
-            {"authenticated": False, "username": None},
+            {"authenticated": False, "username": None, "role": None},
         )
 
     def test_login_rejects_bad_credentials_and_sets_httponly_cookie(self):
@@ -95,8 +97,36 @@ class FastApiTests(unittest.TestCase):
             },
         )
         self.assertEqual(accepted.status_code, 200)
+        self.assertEqual(accepted.json()["role"], "sales")
         self.assertIn("httponly", accepted.headers["set-cookie"].lower())
         self.assertEqual(client.get("/api/leads").status_code, 200)
+
+    def test_hr_demo_credentials_create_an_hr_session(self):
+        client = TestClient(api.app)
+        accepted = client.post(
+            "/api/auth/login",
+            json={
+                "username": "hr@demo.local",
+                "password": "HireDemo2026!",
+            },
+        )
+        self.assertEqual(accepted.status_code, 200)
+        self.assertEqual(
+            accepted.json(),
+            {
+                "authenticated": True,
+                "username": "hr@demo.local",
+                "role": "hr",
+            },
+        )
+        self.assertEqual(
+            client.get("/api/auth/session").json(),
+            {
+                "authenticated": True,
+                "username": "hr@demo.local",
+                "role": "hr",
+            },
+        )
 
     def test_logout_clears_session_and_protected_api_access(self):
         response = self.client.post("/api/auth/logout")
