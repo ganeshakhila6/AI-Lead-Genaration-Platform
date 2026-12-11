@@ -144,11 +144,21 @@ and Brevo delivery.
    described above. For local development, keep webhook and automatic-follow-up
    settings disabled.
     The marketing demo login is `marketing@demo.local` with password
-    `WelcomeDemo2026!`. The HR demo login is `hr@demo.local` with password
-    `HireDemo2026!`. These shared demo credentials are for local testing only;
-    replace them before allowing other devices or users to access the app. Set
+    `WelcomeDemo2026!` for local testing. Configure the HR login with private
+    values for `HR_DEMO_LOGIN_USERNAME` and `HR_DEMO_LOGIN_PASSWORD` in `.env`;
+    do not add HR credentials to shared documentation. Replace shared test
+    credentials before allowing other devices or users to access the app. Set
     `LOGIN_SESSION_SECRET` to a random secret when running multiple backend
     workers so signed login sessions remain valid across workers.
+   The HR dashboard searches public, Google-indexed LinkedIn profile results
+   from a job title, description, and optional city. Results are limited to
+   profiles whose indexed title or snippet explicitly shows Open to Work; when
+   a city is entered, the indexed result must also show that city. Set both
+   `SERPER_API_KEY` and `OPENAI_API_KEY` in `.env`; Serper provides search
+   results and OpenAI extracts role terms and ranks the result snippets. The
+   search returns profile links and indexed snippets without scraping LinkedIn
+   pages. Attachments in the HR form are not uploaded or included in search;
+   paste the job description into the text field.
    To show live organization-level OpenAI requests, token usage, and costs in
    the sidebar, optionally set an OpenAI Admin API key as
    `OPENAI_ADMIN_KEY`. Keep this key on the backend only. Without it, the

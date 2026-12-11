@@ -92,7 +92,6 @@ export default function App() {
         <Route
           element={
             <MainLayout
-              username={session.username}
               role={session.role}
               onLogout={handleLogout}
             />

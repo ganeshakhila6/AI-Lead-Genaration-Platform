@@ -48,6 +48,11 @@ from backend.database import (
     get_database,
 )
 from backend.openai_usage import get_usage, record_usage
+from backend.hr_candidate_search import (
+    CandidateSearchConfigurationError,
+    CandidateSearchProviderError,
+    search_candidates,
+)
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -237,6 +242,12 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=1024)
 
 
+class HRCandidateSearchRequest(BaseModel):
+    job_title: str = Field(min_length=1, max_length=150)
+    description: str = Field(min_length=1, max_length=12000)
+    location: str = Field(default="", max_length=150)
+
+
 class LeadContactUpdate(BaseModel):
     phone: str = Field(
         max_length=500,
@@ -403,6 +414,23 @@ def auth_session(request: Request):
         "username": username,
         "role": _account_role(username),
     }
+
+
+@app.post("/api/hr/candidate-search")
+def hr_candidate_search(payload: HRCandidateSearchRequest, request: Request):
+    if _account_role(request.state.authenticated_username) != "hr":
+        raise HTTPException(
+            status_code=403,
+            detail="Candidate search is available to HR accounts only.",
+        )
+
+    description = f"Job title: {payload.job_title}\n\n{payload.description}"
+    try:
+        return search_candidates(description, location=payload.location)
+    except CandidateSearchConfigurationError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except CandidateSearchProviderError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
 
 
 @app.post("/api/auth/logout")

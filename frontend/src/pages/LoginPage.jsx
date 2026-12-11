@@ -1,35 +1,18 @@
 import { useState } from "react";
 import {
   ArrowRight,
-  Bot,
-  BriefcaseBusiness,
   Eye,
   EyeOff,
   LockKeyhole,
   Mail,
-  UsersRound,
 } from "lucide-react";
 import { apiRequest } from "../services/api.js";
-
-const demoAccounts = {
-  sales: {
-    label: "Sales workspace",
-    username: "marketing@demo.local",
-    password: "WelcomeDemo2026!",
-    description: "Prospecting and outreach",
-  },
-  hr: {
-    label: "HR workspace",
-    username: "hr@demo.local",
-    password: "HireDemo2026!",
-    description: "Hiring and candidate search",
-  },
-};
+import sprintparkLogo from "../assets/sprintpark-logo.png";
 
 export default function LoginPage({ onAuthenticated }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [selectedAccount, setSelectedAccount] = useState("");
+  const [workspace, setWorkspace] = useState("sales");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -44,6 +27,13 @@ export default function LoginPage({ onAuthenticated }) {
         url: "/api/auth/login",
         data: { username, password },
       });
+      if (session.role !== workspace) {
+        await apiRequest({ method: "post", url: "/api/auth/logout" });
+        setError(
+          `This account belongs to the ${session.role === "hr" ? "HR" : "Sales"} workspace. Switch workspaces and try again.`,
+        );
+        return;
+      }
       onAuthenticated(session.username, session.role);
     } catch (requestError) {
       setError(requestError.message);
@@ -52,131 +42,68 @@ export default function LoginPage({ onAuthenticated }) {
     }
   }
 
-  function chooseAccount(account) {
-    const credentials = demoAccounts[account];
-    setSelectedAccount(account);
-    setUsername(credentials.username);
-    setPassword(credentials.password);
-    setError("");
-  }
-
   return (
     <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#f4f7fc] px-4 py-10">
       <div className="pointer-events-none absolute -left-32 -top-32 h-96 w-96 rounded-full bg-blue-200/40 blur-3xl" />
       <div className="pointer-events-none absolute -bottom-40 -right-20 h-[28rem] w-[28rem] rounded-full bg-indigo-200/40 blur-3xl" />
       <div className="relative grid w-full max-w-[980px] overflow-hidden rounded-[28px] border border-white/80 bg-white shadow-[0_32px_100px_-40px_rgba(27,48,88,0.35)] md:min-h-[590px] md:grid-cols-[1.05fr_0.95fr]">
-        <section className="relative hidden flex-col justify-between overflow-hidden bg-[#142b55] p-10 text-white md:flex lg:p-12">
-          <div className="pointer-events-none absolute -right-24 top-28 h-72 w-72 rounded-full border border-white/10" />
-          <div className="pointer-events-none absolute -right-10 top-44 h-44 w-44 rounded-full border border-white/10" />
-          <div className="relative flex items-center gap-3">
-            <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white/10 ring-1 ring-white/15">
-              <Bot size={24} />
-            </span>
-            <span>
-              <span className="block text-sm font-semibold tracking-wide">
-                AI Sales Agent
-              </span>
-              <span className="mt-0.5 block text-[10px] font-medium tracking-[0.2em] text-blue-200">
-                SALES + TALENT WORKSPACE
-              </span>
-            </span>
+        <section className="relative hidden flex-col justify-between overflow-hidden border-r border-slate-100 bg-[#f8fafc] p-10 text-ink md:flex lg:p-12">
+          <div className="pointer-events-none absolute -right-24 top-28 h-72 w-72 rounded-full border border-slate-200/70" />
+          <div className="pointer-events-none absolute -right-10 top-44 h-44 w-44 rounded-full border border-slate-200/70" />
+          <div className="relative flex items-center">
+            <img alt="SprintPark" className="h-auto w-[220px] object-contain" src={sprintparkLogo} />
           </div>
 
           <div className="relative my-12">
-            <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.07] px-3 py-1.5 text-[11px] font-medium text-blue-100">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-300" />
-              SALES + HR WORKSPACES
-            </div>
             <h1 className="max-w-md text-4xl font-semibold leading-[1.12] tracking-tight lg:text-[42px]">
               Find the right people for your team.
             </h1>
-            <p className="mt-5 max-w-sm text-sm leading-6 text-blue-100/75">
-              Switch between sales prospecting and HR hiring tools from one
-              focused workspace.
-            </p>
-            <div className="mt-9 flex items-center gap-3 text-xs text-blue-100/70">
-              <span className="flex -space-x-2">
-                {["M", "S", "A"].map((letter, index) => (
-                  <span
-                    className={`flex h-8 w-8 items-center justify-center rounded-full border-2 border-[#142b55] text-[10px] font-semibold text-white ${
-                      ["bg-sky-500", "bg-violet-500", "bg-emerald-500"][index]
-                    }`}
-                    key={letter}
-                  >
-                    {letter}
-                  </span>
-                ))}
-              </span>
-              <span>Built for thoughtful, human-reviewed decisions</span>
-            </div>
           </div>
-
-          <p className="relative text-[10px] tracking-wide text-blue-100/45">
-            AI LEAD GENERATION PLATFORM
-          </p>
+          <div />
         </section>
 
         <section className="flex items-center justify-center px-6 py-10 sm:px-10 md:px-9 lg:px-12">
           <div className="w-full max-w-[360px]">
             <div className="mb-8 md:hidden">
-              <span className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-brand-600 text-white">
-                <Bot size={24} />
-              </span>
+              <img alt="SprintPark" className="h-auto w-[220px] object-contain" src={sprintparkLogo} />
             </div>
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-brand-600">
-              WELCOME BACK
-            </p>
             <h2 className="mt-2 text-[28px] font-semibold tracking-tight text-ink">
-              Choose your workspace
+              Sign in
             </h2>
-            <p className="mt-2 text-sm leading-6 text-muted">
-              Select an account to fill its demo login details.
-            </p>
 
-            <div
-              aria-label="Choose account type"
-              className="mt-5 grid grid-cols-2 gap-3"
-            >
-              {Object.entries(demoAccounts).map(([account, details]) => {
-                const AccountIcon =
-                  account === "hr" ? UsersRound : BriefcaseBusiness;
-                const isSelected = selectedAccount === account;
-                return (
-                  <button
-                    aria-pressed={isSelected}
-                    className={`rounded-xl border p-3 text-left transition focus:outline-none focus:ring-4 focus:ring-brand-100 ${
-                      isSelected
-                        ? "border-brand-500 bg-brand-50 ring-2 ring-brand-100"
-                        : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
-                    }`}
-                    key={account}
-                    onClick={() => chooseAccount(account)}
-                    type="button"
-                  >
-                    <span
-                      className={`flex h-9 w-9 items-center justify-center rounded-lg ${
-                        isSelected
-                          ? "bg-brand-600 text-white"
-                          : "bg-slate-100 text-slate-600"
+            <div className="mt-6">
+              <p className="mb-2 text-xs font-medium text-slate-700">
+                Workspace
+              </p>
+              <div
+                aria-label="Choose workspace"
+                className="grid grid-cols-2 rounded-xl border border-slate-200 bg-slate-50 p-1"
+                role="group"
+              >
+                {[{ id: "sales", label: "Sales" }, { id: "hr", label: "HR" }].map(
+                  (option) => (
+                    <button
+                      aria-pressed={workspace === option.id}
+                      className={`h-10 rounded-lg text-sm font-medium transition-colors ${
+                        workspace === option.id
+                          ? "bg-white text-brand-700 shadow-sm"
+                          : "text-slate-500 hover:text-slate-800"
                       }`}
+                      key={option.id}
+                      onClick={() => {
+                        setWorkspace(option.id);
+                        setError("");
+                      }}
+                      type="button"
                     >
-                      <AccountIcon size={17} />
-                    </span>
-                    <span className="mt-3 block text-xs font-semibold text-ink">
-                      {details.label}
-                    </span>
-                    <span className="mt-1 block text-[10px] leading-4 text-muted">
-                      {details.description}
-                    </span>
-                    <span className="mt-2 block truncate text-[9px] text-slate-400">
-                      {details.username}
-                    </span>
-                  </button>
-                );
-              })}
+                      {option.label}
+                    </button>
+                  ),
+                )}
+              </div>
             </div>
 
-            <form className="mt-5 space-y-4" onSubmit={handleSubmit}>
+            <form className="mt-6 space-y-4" onSubmit={handleSubmit}>
               <label className="block">
                 <span className="mb-2 block text-xs font-medium text-slate-700">
                   Email or username
@@ -249,11 +176,6 @@ export default function LoginPage({ onAuthenticated }) {
                 {!submitting && <ArrowRight size={17} />}
               </button>
             </form>
-
-            <p className="mt-5 border-t border-slate-100 pt-4 text-center text-[10px] leading-5 text-slate-400">
-              Demo accounts are for local evaluation only. Replace their
-              credentials before sharing access.
-            </p>
           </div>
         </section>
       </div>

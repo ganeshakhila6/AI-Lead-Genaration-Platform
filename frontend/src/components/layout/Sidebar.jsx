@@ -1,7 +1,6 @@
 import {
   Activity,
   BriefcaseBusiness,
-  Bot,
   ChevronLeft,
   ChevronRight,
   Gauge,
@@ -12,6 +11,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { NavLink } from "react-router-dom";
+import sprintparkLogo from "../../assets/sprintpark-logo.png";
 import { apiRequest } from "../../services/api.js";
 
 const salesNavigation = [
@@ -49,7 +49,6 @@ export default function Sidebar({
   onCollapse,
   onCloseMobile,
   onOpenSettings,
-  apiConnected,
   role,
 }) {
   const [openAIUsage, setOpenAIUsage] = useState(null);
@@ -118,18 +117,12 @@ export default function Sidebar({
         } ${mobileOpen ? "translate-x-0" : "max-lg:-translate-x-full"}`}
       >
         <div className="flex h-[72px] shrink-0 items-center justify-between border-b border-line px-5">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-600 text-white">
-              <Bot size={20} strokeWidth={2.2} />
-            </div>
-            <div className={`min-w-0 ${collapsed ? "lg:hidden" : ""}`}>
-              <p className="truncate text-sm font-semibold tracking-tight text-ink">
-                {role === "hr" ? "AI HR Workspace" : "AI Sales Agent"}
-              </p>
-              <p className="mt-0.5 text-[11px] font-medium text-muted">
-                {role === "hr" ? "TALENT WORKSPACE" : "OUTREACH WORKSPACE"}
-              </p>
-            </div>
+          <div className="flex min-w-0 flex-1 items-center">
+            <img
+              alt="SprintPark"
+              className={`h-auto w-[220px] max-w-full object-contain ${collapsed ? "lg:hidden" : ""}`}
+              src={sprintparkLogo}
+            />
           </div>
           <button
             aria-label="Close navigation"
@@ -278,31 +271,6 @@ export default function Sidebar({
             )}
             <span className={collapsed ? "lg:hidden" : ""}>Collapse menu</span>
           </button>
-          {!collapsed && (
-            <div className="mt-4 rounded-lg bg-canvas px-3 py-3">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium text-slate-600">
-                  Workspace status
-                </span>
-                <span className="flex items-center gap-1.5 text-[10px] font-medium text-slate-500">
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      apiConnected === true
-                        ? "bg-emerald-500"
-                        : apiConnected === false
-                          ? "bg-rose-500"
-                          : "bg-amber-400"
-                    }`}
-                  />
-                  {apiConnected === true
-                    ? "Connected"
-                    : apiConnected === false
-                      ? "Not connected"
-                      : "Connecting…"}
-                </span>
-              </div>
-            </div>
-          )}
         </div>
       </aside>
       {role !== "hr" && collapsed && showCollapsedUsage && (

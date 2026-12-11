@@ -1,4 +1,4 @@
-import { AlertCircle, Radio } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import CompanyPerformance from "../components/monitoring/CompanyPerformance.jsx";
 import EmailActivityTable from "../components/monitoring/EmailActivityTable.jsx";
@@ -26,7 +26,6 @@ export default function MonitoringDashboard() {
   const [followUps, setFollowUps] = useState([]);
   const [followupSetup, setFollowupSetup] = useState([]);
   const [followupAutomationReady, setFollowupAutomationReady] = useState(demoMode);
-  const [backendConnected, setBackendConnected] = useState(demoMode);
   const [selectedEvent, setSelectedEvent] = useState(null);
   const [selectedMetric, setSelectedMetric] = useState(null);
   const [toast, setToast] = useState(null);
@@ -66,7 +65,6 @@ export default function MonitoringDashboard() {
           setFollowUps(result.followups || []);
           setFollowupSetup(result.followup_setup || []);
           setFollowupAutomationReady(result.followup_automation_ready);
-          setBackendConnected(true);
           setSelectedEvent((selected) =>
             selected
               ? result.events.find((event) => event.id === selected.id) || selected
@@ -74,7 +72,6 @@ export default function MonitoringDashboard() {
           );
         })
         .catch(() => {
-          if (active) setBackendConnected(false);
         });
     }
     refreshMonitoring();
@@ -94,30 +91,10 @@ export default function MonitoringDashboard() {
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="text-[10px] font-semibold uppercase tracking-[0.15em] text-brand-700">
-            Outreach operations
-          </p>
           <h2 className="mt-1 text-xl font-semibold tracking-tight text-ink">
             Monitor every touchpoint.
           </h2>
-          <p className="mt-1 text-xs leading-5 text-muted">
-            {demoMode
-              ? "Demo events only · live reply and engagement tracking requires Brevo webhooks."
-              : `${metricsAvailable
-                ? "Delivery, opens, and clicks use Brevo transactional events."
-                : eventWebhookReady
-                  ? "Brevo event webhook is configured; waiting for its first event."
-                  : "Engagement metrics require the Brevo event webhook."} ${
-                  replyTrackingAvailable
-                    ? "Replies use inbound webhook events."
-                    : "Reply tracking requires the inbound webhook."
-                }`}
-          </p>
         </div>
-        <span className="inline-flex items-center gap-1.5 self-start rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] font-semibold text-amber-900 sm:self-auto">
-          <Radio size={13} />
-          {backendConnected ? "Send log connected" : "Monitoring not connected"}
-        </span>
       </div>
 
       {demoMode && (
