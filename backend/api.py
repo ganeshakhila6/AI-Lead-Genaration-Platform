@@ -246,6 +246,10 @@ class HRCandidateSearchRequest(BaseModel):
     job_title: str = Field(min_length=1, max_length=150)
     description: str = Field(min_length=1, max_length=12000)
     location: str = Field(default="", max_length=150)
+    experience_range: str = Field(
+        default="any",
+        pattern=r"^(any|0-2|3-5|6-10|10\+)$",
+    )
 
 
 class LeadContactUpdate(BaseModel):
@@ -426,6 +430,12 @@ def hr_candidate_search(payload: HRCandidateSearchRequest, request: Request):
 
     description = f"Job title: {payload.job_title}\n\n{payload.description}"
     try:
+        if payload.experience_range != "any":
+            return search_candidates(
+                description,
+                location=payload.location,
+                experience_range=payload.experience_range,
+            )
         return search_candidates(description, location=payload.location)
     except CandidateSearchConfigurationError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error

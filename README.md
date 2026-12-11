@@ -151,9 +151,10 @@ and Brevo delivery.
     `LOGIN_SESSION_SECRET` to a random secret when running multiple backend
     workers so signed login sessions remain valid across workers.
    The HR dashboard searches public, Google-indexed LinkedIn profile results
-   from a job title, description, and optional city. Results are limited to
-   profiles whose indexed title or snippet explicitly shows Open to Work; when
-   a city is entered, the indexed result must also show that city. Set both
+   from a job title, description, optional city, and experience range. Results
+   are limited to profiles whose indexed title or snippet explicitly shows
+   Open to Work; when a city or experience range is entered, the indexed result
+   must include matching evidence. Set both
    `SERPER_API_KEY` and `OPENAI_API_KEY` in `.env`; Serper provides search
    results and OpenAI extracts role terms and ranks the result snippets. The
    search returns profile links and indexed snippets without scraping LinkedIn

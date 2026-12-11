@@ -15,6 +15,12 @@ logger = logging.getLogger(__name__)
 RESULTS_PER_QUERY = 10
 MIN_MATCH_SCORE = 50
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+EXPERIENCE_RANGES = {
+    "0-2": (0, 2),
+    "3-5": (3, 5),
+    "6-10": (6, 10),
+    "10+": (10, 50),
+}
 
 
 class CandidateSearchConfigurationError(Exception):
@@ -134,6 +140,27 @@ def _matches_location(profile: dict, location: str) -> bool:
     return location.casefold() in evidence.casefold()
 
 
+def _profile_experience_years(profile: dict) -> set[int]:
+    evidence = f"{profile.get('Title', '')} {profile.get('Snippet', '')}"
+    after_experience = {
+        int(match.group(1))
+        for match in re.finditer(
+            r"\b(\d{1,2})\+?\s*(?:years?|yrs?)\s+(?:of\s+)?experience\b",
+            evidence,
+            flags=re.IGNORECASE,
+        )
+    }
+    after_label = {
+        int(match.group(1))
+        for match in re.finditer(
+            r"\bexperience\s*:?\s*(\d{1,2})\+?\s*(?:years?|yrs?)\b",
+            evidence,
+            flags=re.IGNORECASE,
+        )
+    }
+    return after_experience | after_label
+
+
 def _candidate_queries(job: dict, location: str) -> list[str]:
     keywords = [item.strip() for item in job["keywords"].split(",") if item.strip()]
     primary_keywords = " ".join(keywords[:4]) or job["role"]
@@ -230,6 +257,7 @@ def _rank_profiles(
     profiles: list[dict],
     job: dict,
     location: str,
+    experience_range: str = "any",
 ) -> list[dict]:
     if not profiles:
         return []
@@ -239,6 +267,12 @@ def _rank_profiles(
         if location
         else "Do not apply a location restriction."
     )
+    experience_rule = (
+        f"Only include candidates with explicit title/snippet evidence of "
+        f"{experience_range} years of experience."
+        if experience_range != "any"
+        else "Respect the job description experience requirement when stated."
+    )
     prompt = f"""
 Evaluate each candidate only against job-related evidence in their search-result
 title and snippet. Do not infer protected characteristics or use them in scoring.
@@ -246,6 +280,7 @@ This is decision support for human review, not an automated hiring decision.
 
 Rules:
 - {location_rule}
+- {experience_rule}
 - Candidate title or snippet must explicitly show "Open to Work", "#OpenToWork",
   or "opentowork". Do not infer availability from the search query.
 - Check the job description's experience requirements where evidence exists.
@@ -255,13 +290,14 @@ Rules:
 - Return only candidates whose Name exactly matches one in the supplied list.
 
 Return JSON with "ranked_candidates": a list of objects containing "Name",
-"Score" (integer), "Reasoning" (short evidence-based explanation), and
-"Shortlisted" (boolean).
+"Score" (integer), "Reasoning" (short evidence-based explanation),
+"ExperienceYears" (integer from the supplied title/snippet, or null if not
+explicitly stated), and "Shortlisted" (boolean).
 
 Job description:
 {description}
 
-Experience range: {job["exp_min"]} to {job["exp_max"]} years, when stated.
+Experience range: {experience_range if experience_range != "any" else f'{job["exp_min"]} to {job["exp_max"]} years when stated'}.
 Location filter: {location or "not specified"}.
 Candidates:
 {json.dumps(profiles, ensure_ascii=True)}
@@ -279,10 +315,23 @@ Candidates:
         if profile is None:
             continue
         score = _score_value(candidate.get("Score"))
+        raw_experience = candidate.get("ExperienceYears")
+        try:
+            experience_years = int(raw_experience)
+        except (TypeError, ValueError):
+            experience_years = None
+        evidence_years = _profile_experience_years(profile)
+        if experience_years not in evidence_years:
+            experience_years = None
+        if experience_range != "any":
+            minimum, maximum = EXPERIENCE_RANGES[experience_range]
+            if experience_years is None or not minimum <= experience_years <= maximum:
+                continue
         ranked.append(
             {
                 **profile,
                 "Score": min(score, 100),
+                "ExperienceYears": experience_years,
                 "Reasoning": str(candidate.get("Reasoning") or ""),
                 "Shortlisted": bool(candidate.get("Shortlisted"))
                 and score >= MIN_MATCH_SCORE,
@@ -292,7 +341,11 @@ Candidates:
     return sorted(ranked, key=lambda candidate: candidate["Score"], reverse=True)
 
 
-def search_candidates(description: str, location: str = "") -> dict:
+def search_candidates(
+    description: str,
+    location: str = "",
+    experience_range: str = "any",
+) -> dict:
     """Analyze a JD, find public LinkedIn-indexed profiles, and rank matches."""
     serper_api_key = os.getenv("SERPER_API_KEY", "").strip()
     if not serper_api_key:
@@ -303,13 +356,25 @@ def search_candidates(description: str, location: str = "") -> dict:
     client = _client()
     job = _analyze_job_description(client, description)
     location = location.strip()
+    if experience_range != "any":
+        job["exp_min"], job["exp_max"] = EXPERIENCE_RANGES[experience_range]
     queries = _candidate_queries(job, location)
     profiles = [
         profile
         for profile in _search_profiles(queries, serper_api_key)
         if _is_open_to_work(profile) and _matches_location(profile, location)
     ]
-    ranked = _rank_profiles(client, description, profiles, job, location)
+    ranked = _rank_profiles(
+        client,
+        description,
+        profiles,
+        job,
+        location,
+        experience_range=experience_range,
+    )
+    if experience_range != "any":
+        eligible_urls = {candidate["URL"] for candidate in ranked}
+        profiles = [profile for profile in profiles if profile["URL"] in eligible_urls]
     shortlisted = [
         candidate
         for candidate in ranked
@@ -320,6 +385,7 @@ def search_candidates(description: str, location: str = "") -> dict:
         "jd_info": {
             **job,
             "location": location,
+            "experience_range": experience_range,
         },
         "linkedin": {
             "all_candidates": profiles,

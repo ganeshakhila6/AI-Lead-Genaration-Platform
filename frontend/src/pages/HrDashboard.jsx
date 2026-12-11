@@ -46,6 +46,7 @@ export default function HrDashboard() {
   const [jobTitle, setJobTitle] = useState("");
   const [description, setDescription] = useState("");
   const [location, setLocation] = useState("");
+  const [experienceRange, setExperienceRange] = useState("any");
   const [files, setFiles] = useState([]);
   const [saved, setSaved] = useState(false);
   const [searchResult, setSearchResult] = useState(null);
@@ -106,6 +107,7 @@ export default function HrDashboard() {
           job_title: jobTitle.trim(),
           description: description.trim(),
           location: location.trim(),
+          experience_range: experienceRange,
         },
       });
       setSearchResult(result);
@@ -223,6 +225,23 @@ export default function HrDashboard() {
                   <option key={city} value={city} />
                 ))}
               </datalist>
+            </label>
+
+            <label className="block">
+              <span className="mb-2 block text-xs font-medium text-slate-700">
+                Experience range
+              </span>
+              <select
+                className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-ink outline-none transition focus:border-brand-500 focus:ring-4 focus:ring-brand-100"
+                onChange={(event) => setExperienceRange(event.target.value)}
+                value={experienceRange}
+              >
+                <option value="any">Any experience</option>
+                <option value="0-2">0–2 years</option>
+                <option value="3-5">3–5 years</option>
+                <option value="6-10">6–10 years</option>
+                <option value="10+">10+ years</option>
+              </select>
             </label>
 
             <div>
@@ -406,6 +425,11 @@ export default function HrDashboard() {
                         {ranked && (
                           <span className="rounded-md bg-brand-50 px-2 py-1 text-[10px] font-semibold text-brand-700">
                             Match score {ranked.Score}/100
+                          </span>
+                        )}
+                        {ranked?.ExperienceYears != null && (
+                          <span className="rounded-md bg-slate-100 px-2 py-1 text-[10px] font-medium text-slate-600">
+                            {ranked.ExperienceYears} years
                           </span>
                         )}
                         {isShortlisted && (
