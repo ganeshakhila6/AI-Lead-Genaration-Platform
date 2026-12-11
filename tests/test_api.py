@@ -128,6 +128,65 @@ class FastApiTests(unittest.TestCase):
             },
         )
 
+    def test_candidate_search_is_hr_only_and_receives_the_job_description(self):
+        payload = {
+            "job_title": "Backend Engineer",
+            "description": "Build Python services and maintain distributed systems.",
+            "location": "Bengaluru",
+        }
+        with patch.object(
+            api,
+            "search_candidates",
+            return_value={"linkedin": {"all_candidates": []}},
+        ) as search:
+            denied = self.client.post("/api/hr/candidate-search", json=payload)
+            self.assertEqual(denied.status_code, 403)
+            search.assert_not_called()
+
+            hr_client = TestClient(api.app)
+            login = hr_client.post(
+                "/api/auth/login",
+                json={
+                    "username": "hr@demo.local",
+                    "password": "HireDemo2026!",
+                },
+            )
+            self.assertEqual(login.status_code, 200)
+            result = hr_client.post("/api/hr/candidate-search", json=payload)
+
+        self.assertEqual(result.status_code, 200)
+        search.assert_called_once_with(
+            "Job title: Backend Engineer\n\n"
+            "Build Python services and maintain distributed systems.",
+            location="Bengaluru",
+        )
+
+    def test_candidate_search_reports_missing_provider_configuration(self):
+        hr_client = TestClient(api.app)
+        hr_client.post(
+            "/api/auth/login",
+            json={
+                "username": "hr@demo.local",
+                "password": "HireDemo2026!",
+            },
+        )
+        with patch.object(
+            api,
+            "search_candidates",
+            side_effect=api.CandidateSearchConfigurationError(
+                "Set SERPER_API_KEY."
+            ),
+        ):
+            response = hr_client.post(
+                "/api/hr/candidate-search",
+                json={
+                    "job_title": "Designer",
+                    "description": "Design accessible web experiences.",
+                },
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["detail"], "Set SERPER_API_KEY.")
+
     def test_logout_clears_session_and_protected_api_access(self):
         response = self.client.post("/api/auth/logout")
         self.assertEqual(response.status_code, 200)

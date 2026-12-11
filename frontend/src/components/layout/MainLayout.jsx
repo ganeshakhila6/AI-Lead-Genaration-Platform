@@ -143,25 +143,10 @@ function SettingsDialog({ onClose }) {
   );
 }
 
-export default function MainLayout({ username, role, onLogout }) {
+export default function MainLayout({ role, onLogout }) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [apiConnected, setApiConnected] = useState(null);
-
-  useEffect(() => {
-    let active = true;
-    apiRequest({ method: "get", url: "/api/health" })
-      .then(() => {
-        if (active) setApiConnected(true);
-      })
-      .catch(() => {
-        if (active) setApiConnected(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   return (
     <div className="min-h-screen bg-canvas text-ink">
@@ -175,7 +160,6 @@ export default function MainLayout({ username, role, onLogout }) {
             setMobileOpen(false);
             setSettingsOpen(true);
           }}
-          apiConnected={apiConnected}
           role={role}
         />
         <div
@@ -185,11 +169,9 @@ export default function MainLayout({ username, role, onLogout }) {
         >
           <Header
             onOpenMobileMenu={() => setMobileOpen(true)}
-            apiConnected={apiConnected}
-            username={username}
             onLogout={onLogout}
           />
-          <main className="mx-auto w-full max-w-[1500px] px-4 py-6 sm:px-7 sm:py-8">
+          <main key={role} className="workspace-transition mx-auto w-full max-w-[1600px] px-4 py-5 sm:px-7 sm:py-7 xl:px-9">
             <Outlet />
           </main>
         </div>

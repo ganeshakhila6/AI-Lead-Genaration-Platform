@@ -35,7 +35,6 @@ export default function SalesDashboard() {
   const [generation, setGeneration] = useState(null);
   const [toast, setToast] = useState(null);
   const [draftRevisions, setDraftRevisions] = useState({});
-  const [backendStatus, setBackendStatus] = useState("Connecting to FastAPI…");
   const [discovering, setDiscovering] = useState(false);
   const [downloadingLeads, setDownloadingLeads] = useState(false);
   const [whatsappBulkJob, setWhatsappBulkJob] = useState(null);
@@ -49,28 +48,14 @@ export default function SalesDashboard() {
   }, [leads]);
 
   useEffect(() => {
-    if (demoMode) {
-      setBackendStatus("Demo data enabled");
-      return;
-    }
+    if (demoMode) return undefined;
     let active = true;
-    apiRequest({ method: "get", url: "/api/health" })
-      .then(() => {
-        if (active) setBackendStatus("FastAPI connected");
-      })
-      .catch((error) => {
-        if (!active) return;
-        setBackendStatus("FastAPI unavailable");
-        showToast(error.message, "error");
-      });
-
     apiRequest({ method: "get", url: "/api/leads" })
       .then((result) => {
         if (active) setLeads(result.leads);
       })
       .catch((error) => {
         if (!active) return;
-        setBackendStatus("FastAPI unavailable");
         showToast(error.message, "error");
       });
 
@@ -722,27 +707,10 @@ export default function SalesDashboard() {
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="text-[10px] font-semibold uppercase tracking-[0.15em] text-brand-700">
-            Prospecting workspace
-          </p>
           <h2 className="mt-1 text-xl font-semibold tracking-tight text-ink">
             Find the right conversations.
           </h2>
-          <p className="mt-1 text-xs leading-5 text-muted">
-                Research leads and prepare outreach. Sending requires a reviewed
-                draft and a permitted outreach path.
-          </p>
         </div>
-        <span
-          className={`inline-flex items-center gap-1.5 self-start rounded-md border px-2.5 py-1.5 text-[10px] font-semibold sm:self-auto ${
-            demoMode
-              ? "border-amber-200 bg-amber-50 text-amber-900"
-              : "border-slate-200 bg-white text-slate-600"
-          }`}
-        >
-          <AlertCircle size={13} />
-          {backendStatus}
-        </span>
       </div>
 
       {!demoMode && (

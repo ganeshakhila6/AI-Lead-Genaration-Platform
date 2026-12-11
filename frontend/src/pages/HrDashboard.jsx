@@ -1,59 +1,52 @@
 import { useState } from "react";
 import {
+  AlertCircle,
   ArrowUpRight,
   BriefcaseBusiness,
   Check,
+  ChevronLeft,
+  ChevronRight,
   FileText,
   Linkedin,
+  LoaderCircle,
   MapPin,
   Search,
-  Sparkles,
   Upload,
   X,
 } from "lucide-react";
+import { apiRequest } from "../services/api.js";
+import { indiaLocations } from "../data/indiaLocations.js";
 
-const demoCandidates = [
-  {
-    name: "Jordan Lee",
-    headline: "Senior Product Designer · SaaS",
-    location: "San Francisco Bay Area",
-    experience: "8 years",
-    company: "Northstar Labs",
-    skills: ["Product design", "Figma", "Design systems", "Research"],
-    initials: "JL",
-    color: "bg-violet-100 text-violet-700",
-  },
-  {
-    name: "Priya Nair",
-    headline: "Product Designer · B2B platforms",
-    location: "New York, NY",
-    experience: "6 years",
-    company: "Brightpath",
-    skills: ["UX strategy", "Prototyping", "Figma", "Accessibility"],
-    initials: "PN",
-    color: "bg-emerald-100 text-emerald-700",
-  },
-  {
-    name: "Alex Morgan",
-    headline: "Lead UX Designer · Fintech",
-    location: "Remote · United States",
-    experience: "9 years",
-    company: "Cedar Financial",
-    skills: ["Design leadership", "User research", "B2B SaaS", "Figma"],
-    initials: "AM",
-    color: "bg-amber-100 text-amber-700",
-  },
-  {
-    name: "Sam Rivera",
-    headline: "Product Design Lead · Developer tools",
-    location: "Austin, TX",
-    experience: "7 years",
-    company: "Orbit Systems",
-    skills: ["Design systems", "Interaction design", "Figma", "Mentoring"],
-    initials: "SR",
-    color: "bg-sky-100 text-sky-700",
-  },
+const cityOptions = [...new Set(Object.values(indiaLocations).flat())].sort();
+const CANDIDATES_PER_PAGE = 5;
+const industryOptions = [
+  "IT & Software",
+  "Healthcare",
+  "Banking & Finance",
+  "Education",
+  "Manufacturing",
+  "Retail & E-commerce",
+  "Telecommunications",
+  "Consulting",
 ];
+
+const avatarColors = [
+  "bg-violet-100 text-violet-700",
+  "bg-emerald-100 text-emerald-700",
+  "bg-amber-100 text-amber-700",
+  "bg-sky-100 text-sky-700",
+  "bg-rose-100 text-rose-700",
+];
+
+function initialsFor(name) {
+  return name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join("")
+    .toUpperCase();
+}
 
 function formatFileSize(bytes) {
   if (bytes < 1024) return `${bytes} B`;
@@ -64,9 +57,33 @@ function formatFileSize(bytes) {
 export default function HrDashboard() {
   const [jobTitle, setJobTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [location, setLocation] = useState("");
+  const [experienceRange, setExperienceRange] = useState("any");
+  const [industry, setIndustry] = useState("");
   const [files, setFiles] = useState([]);
   const [saved, setSaved] = useState(false);
-  const [showCandidates, setShowCandidates] = useState(false);
+  const [searchResult, setSearchResult] = useState(null);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState("");
+  const [candidatePage, setCandidatePage] = useState(1);
+
+  const linkedin = searchResult?.linkedin;
+  const candidates = linkedin?.all_candidates ?? [];
+  const totalCandidatePages = Math.max(
+    1,
+    Math.ceil(candidates.length / CANDIDATES_PER_PAGE),
+  );
+  const firstCandidateIndex = (candidatePage - 1) * CANDIDATES_PER_PAGE;
+  const visibleCandidates = candidates.slice(
+    firstCandidateIndex,
+    firstCandidateIndex + CANDIDATES_PER_PAGE,
+  );
+  const rankedByUrl = new Map(
+    (linkedin?.ranked_candidates ?? []).map((candidate) => [candidate.URL, candidate]),
+  );
+  const shortlistedUrls = new Set(
+    (linkedin?.shortlisted ?? []).map((candidate) => candidate.URL),
+  );
 
   function addFiles(fileList) {
     const newFiles = Array.from(fileList);
@@ -90,46 +107,51 @@ export default function HrDashboard() {
     setSaved(true);
   }
 
-  function searchLinkedIn() {
-    const query = [jobTitle, description].filter(Boolean).join(" ").slice(0, 250);
-    const url = `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(query)}`;
-    window.open(url, "_blank", "noopener,noreferrer");
-    setShowCandidates(true);
+  async function searchLinkedIn() {
+    if (!jobTitle.trim() || !description.trim()) {
+      setSearchError("Enter a job title and description before searching.");
+      return;
+    }
+
+    setSearching(true);
+    setSearchError("");
+    setSearchResult(null);
+    setCandidatePage(1);
+    try {
+      const result = await apiRequest({
+        method: "post",
+        url: "/api/hr/candidate-search",
+        timeout: 120_000,
+        data: {
+          job_title: jobTitle.trim(),
+          description: description.trim(),
+          location: location.trim(),
+          experience_range: experienceRange,
+          industry,
+        },
+      });
+      setSearchResult(result);
+      setCandidatePage(1);
+    } catch (error) {
+      setSearchError(error.message);
+    } finally {
+      setSearching(false);
+    }
   }
 
   return (
     <div className="space-y-6">
-      <section className="overflow-hidden rounded-2xl bg-[#142b55] text-white shadow-panel">
-        <div className="relative flex flex-col gap-6 p-6 sm:p-8 lg:flex-row lg:items-end lg:justify-between">
-          <div className="pointer-events-none absolute -right-10 -top-24 h-72 w-72 rounded-full border border-white/10" />
-          <div className="relative max-w-2xl">
-            <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.08] px-3 py-1.5 text-[11px] font-medium text-blue-100">
-              <Sparkles size={13} />
-              TALENT ACQUISITION
-            </span>
-            <h2 className="mt-4 text-2xl font-semibold tracking-tight sm:text-3xl">
-              Find your next great hire.
-            </h2>
-            <p className="mt-2 max-w-xl text-sm leading-6 text-blue-100/75">
-              Add a role description, then search LinkedIn for people who match
-              what your team needs.
-            </p>
-          </div>
-          <div className="relative flex gap-6 rounded-xl border border-white/10 bg-white/[0.07] px-5 py-4">
-            <div>
-              <p className="text-2xl font-semibold">{showCandidates ? 4 : "—"}</p>
-              <p className="mt-1 text-[11px] text-blue-100/70">
-                sample profiles
-              </p>
-            </div>
-            <div className="w-px bg-white/15" />
-            <div>
-              <p className="text-2xl font-semibold">{files.length}</p>
-              <p className="mt-1 text-[11px] text-blue-100/70">
-                attached files
-              </p>
-            </div>
-          </div>
+      <section className="rounded-xl bg-[#142b55] text-white shadow-panel">
+        <div className="px-6 py-5 sm:px-7 sm:py-6">
+          <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-blue-200">
+            HR workspace
+          </p>
+          <h2 className="mt-1 text-2xl font-semibold tracking-tight sm:text-[28px]">
+            Find your next great hire
+          </h2>
+          <p className="mt-1.5 max-w-2xl text-sm leading-6 text-blue-100/80">
+            Create a role, set your candidate filters, and review matching profiles.
+          </p>
         </div>
       </section>
 
@@ -145,7 +167,7 @@ export default function HrDashboard() {
                   Create a job
                 </h2>
                 <p className="mt-0.5 text-xs text-muted">
-                  Add details as text, attach files, or both.
+                  Add role details and optional search filters.
                 </p>
               </div>
             </div>
@@ -163,6 +185,7 @@ export default function HrDashboard() {
                   setSaved(false);
                 }}
                 placeholder="e.g. Senior Product Designer"
+                required
                 value={jobTitle}
               />
             </label>
@@ -178,9 +201,85 @@ export default function HrDashboard() {
                   setSaved(false);
                 }}
                 placeholder="Describe the role, responsibilities, skills, and experience you are looking for…"
+                required
                 value={description}
               />
             </label>
+
+            <section
+              aria-label="Candidate search filters"
+              className="space-y-4 rounded-xl border border-slate-100 bg-slate-50/80 p-4"
+            >
+              <div>
+                <h3 className="text-xs font-semibold text-slate-800">
+                  Candidate filters
+                </h3>
+                <p className="mt-1 text-[11px] text-muted">
+                  Optional filters to focus your search.
+                </p>
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="mb-2 block text-xs font-medium text-slate-700">
+                    City
+                  </span>
+                  <span className="relative block">
+                    <MapPin
+                      aria-hidden="true"
+                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+                      size={15}
+                    />
+                    <input
+                      className="h-10 w-full rounded-lg border border-slate-200 bg-white pl-10 pr-3 text-xs text-ink outline-none transition placeholder:text-slate-400 focus:border-brand-500 focus:ring-4 focus:ring-brand-100"
+                      list="hr-candidate-cities"
+                      onChange={(event) => setLocation(event.target.value)}
+                      placeholder="Any city"
+                      value={location}
+                    />
+                  </span>
+                  <datalist id="hr-candidate-cities">
+                    {cityOptions.map((city) => (
+                      <option key={city} value={city} />
+                    ))}
+                  </datalist>
+                </label>
+
+                <label className="block">
+                  <span className="mb-2 block text-xs font-medium text-slate-700">
+                    Industry
+                  </span>
+                  <select
+                    className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-ink outline-none transition focus:border-brand-500 focus:ring-4 focus:ring-brand-100"
+                    onChange={(event) => setIndustry(event.target.value)}
+                    value={industry}
+                  >
+                    <option value="">Any industry</option>
+                    {industryOptions.map((option) => (
+                      <option key={option} value={option}>
+                        {option}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block sm:col-span-2">
+                  <span className="mb-2 block text-xs font-medium text-slate-700">
+                    Experience range
+                  </span>
+                  <select
+                    className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-ink outline-none transition focus:border-brand-500 focus:ring-4 focus:ring-brand-100"
+                    onChange={(event) => setExperienceRange(event.target.value)}
+                    value={experienceRange}
+                  >
+                    <option value="any">Any experience</option>
+                    <option value="0-2">0–2 years</option>
+                    <option value="3-5">3–5 years</option>
+                    <option value="6-10">6–10 years</option>
+                    <option value="10+">10+ years</option>
+                  </select>
+                </label>
+              </div>
+            </section>
 
             <div>
               <span className="mb-2 block text-xs font-medium text-slate-700">
@@ -252,6 +351,17 @@ export default function HrDashboard() {
               </p>
             )}
 
+            {searchError && (
+              <p
+                aria-live="polite"
+                className="flex items-start gap-2 rounded-lg border border-rose-100 bg-rose-50 px-3 py-2.5 text-xs leading-5 text-rose-700"
+                role="alert"
+              >
+                <AlertCircle className="mt-0.5 shrink-0" size={15} />
+                {searchError}
+              </p>
+            )}
+
             <div className="flex flex-col gap-2 border-t border-line pt-4 sm:flex-row">
               <button
                 className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-lg bg-brand-600 px-4 text-xs font-semibold text-white transition hover:bg-brand-700"
@@ -263,11 +373,21 @@ export default function HrDashboard() {
               <button
                 className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-lg border border-[#0a66c2]/20 bg-[#0a66c2] px-4 text-xs font-semibold text-white transition hover:bg-[#004182]"
                 onClick={searchLinkedIn}
+                disabled={searching || !jobTitle.trim() || !description.trim()}
                 type="button"
               >
-                <Linkedin size={15} />
-                Search LinkedIn
-                <ArrowUpRight size={14} />
+                {searching ? (
+                  <>
+                    <LoaderCircle className="animate-spin" size={15} />
+                    Searching profiles…
+                  </>
+                ) : (
+                  <>
+                    <Linkedin size={15} />
+                    Search LinkedIn
+                    <ArrowUpRight size={14} />
+                  </>
+                )}
               </button>
             </div>
           </form>
@@ -283,43 +403,63 @@ export default function HrDashboard() {
                 <h2 className="text-sm font-semibold text-ink">
                   Candidate profiles
                 </h2>
-                <p className="mt-0.5 text-xs text-muted">
-                  {showCandidates
-                    ? `${demoCandidates.length} matching demo profiles`
-                    : "Run a search to preview candidates"}
-                </p>
               </div>
             </div>
-            {showCandidates && (
-              <span className="w-fit rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-medium text-amber-700">
-                Sample data
-              </span>
+            {linkedin && (
+              <div className="flex flex-wrap gap-2">
+                <span className="w-fit rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-medium text-slate-600">
+                  {candidates.length} profiles found
+                </span>
+                <span className="w-fit rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-medium text-emerald-700">
+                  {linkedin.stats.profiles_shortlisted} shortlisted for review
+                </span>
+              </div>
             )}
           </div>
 
-          {showCandidates ? (
+          {searching ? (
+            <div className="flex min-h-[330px] flex-col items-center justify-center px-6 py-10 text-center">
+              <LoaderCircle className="animate-spin text-brand-600" size={25} />
+              <h3 className="mt-4 text-sm font-semibold text-slate-800">
+                Searching LinkedIn-indexed profiles
+              </h3>
+              <p className="mt-2 max-w-xs text-xs leading-5 text-muted">
+                Analyzing the job description, finding profiles, and preparing
+                match details. This can take a short while.
+              </p>
+            </div>
+          ) : candidates.length > 0 ? (
             <div className="divide-y divide-line">
-              {demoCandidates.map((candidate) => (
-                <article className="p-5" key={candidate.name}>
+              {visibleCandidates.map((candidate, index) => {
+                const ranked = rankedByUrl.get(candidate.URL);
+                const isShortlisted = shortlistedUrls.has(candidate.URL);
+                return (
+                <article className="p-5" key={candidate.URL || candidate.Name}>
                   <div className="flex items-start gap-3">
                     <span
-                      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${candidate.color}`}
+                      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${avatarColors[index % avatarColors.length]}`}
                     >
-                      {candidate.initials}
+                      {initialsFor(candidate.Name)}
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div>
                           <h3 className="text-sm font-semibold text-ink">
-                            {candidate.name}
+                            {candidate.Name}
                           </h3>
                           <p className="mt-0.5 text-xs leading-5 text-slate-600">
-                            {candidate.headline}
+                            {candidate.Title || "LinkedIn profile"}
                           </p>
+                          {candidate.Location && (
+                            <p className="mt-1 inline-flex items-center gap-1 text-[10px] text-slate-500">
+                              <MapPin size={11} />
+                              {candidate.Location}
+                            </p>
+                          )}
                         </div>
                         <a
                           className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line px-2.5 py-1.5 text-[10px] font-medium text-slate-600 transition hover:border-brand-200 hover:text-brand-700"
-                          href={`https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(candidate.name)}`}
+                          href={candidate.URL}
                           rel="noreferrer"
                           target="_blank"
                         >
@@ -327,28 +467,91 @@ export default function HrDashboard() {
                           <ArrowUpRight size={12} />
                         </a>
                       </div>
-                      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5 text-[10px] text-slate-500">
-                        <span className="inline-flex items-center gap-1">
-                          <MapPin size={12} />
-                          {candidate.location}
-                        </span>
-                        <span>{candidate.experience} experience</span>
-                        <span>Previously at {candidate.company}</span>
-                      </div>
-                      <div className="mt-3 flex flex-wrap gap-1.5">
-                        {candidate.skills.map((skill) => (
-                          <span
-                            className="rounded-md bg-slate-100 px-2 py-1 text-[10px] font-medium text-slate-600"
-                            key={skill}
-                          >
-                            {skill}
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        {ranked && (
+                          <span className="rounded-md bg-brand-50 px-2 py-1 text-[10px] font-semibold text-brand-700">
+                            Match score {ranked.Score}/100
                           </span>
-                        ))}
+                        )}
+                        {ranked?.ExperienceYears != null && (
+                          <span className="rounded-md bg-slate-100 px-2 py-1 text-[10px] font-medium text-slate-600">
+                            {ranked.ExperienceYears}{ranked.ExperienceIsMinimum ? "+" : ""} years
+                          </span>
+                        )}
+                        {isShortlisted && (
+                          <span className="rounded-md bg-emerald-50 px-2 py-1 text-[10px] font-medium text-emerald-700">
+                            Shortlisted for review
+                          </span>
+                        )}
                       </div>
+                      {candidate.Snippet && (
+                        <p className="mt-3 text-xs leading-5 text-slate-600">
+                          {candidate.Snippet}
+                        </p>
+                      )}
+                      {ranked?.Reasoning && (
+                        <p className="mt-2 text-[10px] leading-4 text-slate-500">
+                          Match notes: {ranked.Reasoning}
+                        </p>
+                      )}
                     </div>
                   </div>
                 </article>
-              ))}
+                );
+              })}
+              {totalCandidatePages > 1 && (
+                <nav
+                  aria-label="Candidate result pages"
+                  className="flex flex-col gap-3 border-t border-line bg-slate-50 px-5 py-3 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <p aria-live="polite" className="text-[11px] text-slate-500">
+                    Showing {firstCandidateIndex + 1}–{Math.min(firstCandidateIndex + CANDIDATES_PER_PAGE, candidates.length)} of {candidates.length} profiles
+                  </p>
+                  <div className="flex items-center justify-between gap-2 sm:justify-end">
+                    <button
+                      className="inline-flex items-center gap-1 rounded-md border border-line bg-white px-3 py-2 text-xs font-medium text-slate-600 transition hover:border-brand-200 hover:text-brand-700 disabled:cursor-not-allowed disabled:opacity-40"
+                      disabled={candidatePage === 1}
+                      onClick={() => setCandidatePage((page) => Math.max(1, page - 1))}
+                      type="button"
+                    >
+                      <ChevronLeft size={14} />
+                      Previous
+                    </button>
+                    <span className="min-w-16 text-center text-[11px] font-medium text-slate-600">
+                      Page {candidatePage} of {totalCandidatePages}
+                    </span>
+                    <button
+                      className="inline-flex items-center gap-1 rounded-md border border-line bg-white px-3 py-2 text-xs font-medium text-slate-600 transition hover:border-brand-200 hover:text-brand-700 disabled:cursor-not-allowed disabled:opacity-40"
+                      disabled={candidatePage === totalCandidatePages}
+                      onClick={() => setCandidatePage((page) => Math.min(totalCandidatePages, page + 1))}
+                      type="button"
+                    >
+                      Next
+                      <ChevronRight size={14} />
+                    </button>
+                  </div>
+                </nav>
+              )}
+            </div>
+          ) : linkedin ? (
+            <div className="flex min-h-[280px] flex-col items-center justify-center px-6 py-10 text-center">
+              <Search className="text-slate-400" size={22} />
+              <h3 className="mt-4 text-sm font-semibold text-slate-800">
+                No profiles scored 80 or higher with these filters
+              </h3>
+              <p className="mt-2 max-w-xs text-xs leading-5 text-muted">
+                Indexed {linkedin.stats.profiles_indexed ?? 0} profiles; {industry ? <>{linkedin.stats.profiles_industry_matched ?? 0} matched {industry}; </> : null}{linkedin.stats.profiles_location_matched ?? 0} supported the city; {linkedin.stats.profiles_experience_matched ?? 0} passed the experience filter. {industry ? "The selected industry must be supported by indexed profile text. " : ""}Profiles also need an 80/100 match score.
+              </p>
+            </div>
+          ) : searchError ? (
+            <div className="flex min-h-[280px] flex-col items-center justify-center px-6 py-10 text-center">
+              <AlertCircle className="text-rose-500" size={22} />
+              <h3 className="mt-4 text-sm font-semibold text-slate-800">
+                Search could not be completed
+              </h3>
+              <p className="mt-2 max-w-xs text-xs leading-5 text-muted">
+                Review the error above, update your search, and try again.
+              </p>
             </div>
           ) : (
             <div className="flex min-h-[330px] flex-col items-center justify-center px-6 py-10 text-center">
@@ -356,23 +559,24 @@ export default function HrDashboard() {
                 <Search size={20} />
               </span>
               <h3 className="mt-4 text-sm font-semibold text-slate-800">
-                Your candidate list starts here
+                Your sourced candidates will appear here
               </h3>
               <p className="mt-2 max-w-xs text-xs leading-5 text-muted">
-                Add a role description and choose Search LinkedIn to open
-                LinkedIn in a new tab and preview the demo candidate cards.
+                Add a job title and description, then search LinkedIn-indexed
+                public profiles using the configured search service.
               </p>
             </div>
           )}
 
           <div className="border-t border-line bg-slate-50 px-5 py-3 text-[10px] leading-5 text-slate-500">
-            <strong className="font-semibold text-slate-600">
-              Demo note:
-            </strong>{" "}
-            Candidate profiles are fictional sample data. LinkedIn search opens
-            LinkedIn; it does not import or scrape profile information.
+            Search results contain public LinkedIn-indexed snippets; profile
+            pages are not scraped. Open to Work wording is not required, and a
+            any selected city or industry filter must be supported by indexed profile text.
+            Match scores are advisory; review every profile against the job
+            requirements before making decisions. Profiles below 80/100 are
+            excluded from the results.
             {files.length > 0 &&
-              " Job text and attached files remain in this browser session."}
+              " Attachments remain in this browser session; paste the JD text above to include it in search."}
           </div>
         </section>
       </div>
