@@ -60,9 +60,31 @@ def _json_completion(client: OpenAI, prompt: str) -> dict:
         )
     except OpenAIError as error:
         logger.exception("OpenAI candidate search request failed")
-        raise CandidateSearchProviderError(
-            "OpenAI could not process the candidate search."
-        ) from error
+        status = getattr(error, "status_code", None)
+        code = getattr(error, "code", None)
+        error_type = type(error).__name__
+        if error_type == "APITimeoutError":
+            message = "OpenAI timed out while processing the candidate search. Retry the search."
+        elif error_type == "APIConnectionError":
+            message = "The backend could not reach OpenAI. Check the server's internet connection and proxy settings."
+        elif status == 401 or code == "invalid_api_key":
+            message = "OpenAI rejected the configured API key. Check OPENAI_API_KEY in the backend .env."
+        elif status == 403:
+            message = "The configured OpenAI account does not have access to this model."
+        elif status == 404 or code == "model_not_found":
+            message = "The configured OpenAI model was not found. Check OPENAI_MODEL in the backend .env."
+        elif status == 429 and code == "insufficient_quota":
+            message = "The OpenAI account has no available API quota. Check its billing and usage limits."
+        elif status == 429:
+            message = "OpenAI rate limited the candidate search. Wait briefly and retry."
+        else:
+            status_label = f" (HTTP {status})" if status else ""
+            code_label = f", error code {code}" if code else ""
+            message = (
+                f"OpenAI could not process the candidate search{status_label}{code_label}. "
+                "Check backend connectivity and OpenAI settings."
+            )
+        raise CandidateSearchProviderError(message) from error
 
     content = response.choices[0].message.content
     try:
