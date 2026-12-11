@@ -12,7 +12,9 @@ from openai import OpenAI, OpenAIError
 
 
 logger = logging.getLogger(__name__)
-RESULTS_PER_QUERY = 10
+RESULTS_PER_QUERY = 20
+RANKING_BATCH_SIZE = 20
+MAX_PROFILES_TO_RANK = 80
 MIN_MATCH_SCORE = 50
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 EXPERIENCE_RANGES = {
@@ -56,7 +58,7 @@ def _json_completion(client: OpenAI, prompt: str) -> dict:
                 {"role": "user", "content": prompt},
             ],
             response_format={"type": "json_object"},
-            max_tokens=1800,
+            max_tokens=3000,
         )
     except OpenAIError as error:
         logger.exception("OpenAI candidate search request failed")
@@ -155,11 +157,45 @@ def _is_open_to_work(profile: dict) -> bool:
     )
 
 
-def _matches_location(profile: dict, location: str) -> bool:
-    if not location:
+def _matches_location_evidence(
+    profile: dict,
+    requested_location: str,
+    current_location: str,
+    quoted_evidence: str,
+) -> bool:
+    """Accept a city only when the model's current-location claim is source-backed."""
+    if not requested_location:
         return True
-    evidence = f"{profile.get('Title', '')} {profile.get('Snippet', '')}"
-    return location.casefold() in evidence.casefold()
+    requested = requested_location.casefold().strip()
+    current = current_location.casefold().strip()
+    quote = quoted_evidence.casefold().strip()
+    source = f"{profile.get('Title', '')} {profile.get('Snippet', '')}".casefold()
+    return bool(
+        requested
+        and requested in current
+        and requested in quote
+        and quote in source
+        and current in source
+        and _has_current_location_context(source, requested)
+    )
+
+
+def _has_current_location_context(source: str, location: str) -> bool:
+    education_terms = re.compile(
+        r"\b(university|college|school|institute|academy|campus|graduated|studied|alumni)\b",
+        flags=re.IGNORECASE,
+    )
+    for segment in re.split(r"[.!?|\n•]+", source):
+        if location not in segment:
+            continue
+        if education_terms.search(segment) and not re.search(
+            r"\b(based in|located in|current location)\b|\blocation\s*:",
+            segment,
+            flags=re.IGNORECASE,
+        ):
+            continue
+        return True
+    return False
 
 
 def _profile_experience_years(profile: dict) -> set[int]:
@@ -199,9 +235,12 @@ def _candidate_queries(job: dict, location: str) -> list[str]:
         f'site:linkedin.com/in/ "{job["role"]}" {location_query} {open_to_work}',
         f"site:linkedin.com/in/ ({alternate_query}) {location_query} {open_to_work}",
         f"site:linkedin.com/in/ {primary_keywords} {location_query} {open_to_work}",
+        f'site:linkedin.com/in/ "{job["role"]}" {location_query}',
+        f"site:linkedin.com/in/ ({alternate_query}) {location_query}",
+        f"site:linkedin.com/in/ {primary_keywords} {location_query}",
         (
             f"site:linkedin.com/in/ {secondary_keywords} "
-            f"{location_query} {open_to_work}"
+            f"{location_query}"
         )
         if secondary_keywords
         else "",
@@ -214,7 +253,7 @@ def _candidate_queries(job: dict, location: str) -> list[str]:
             f"{primary_keywords} {location_query} {open_to_work}"
         ),
     ]
-    return [query.strip() for query in queries if query.strip()]
+    return list(dict.fromkeys(query.strip() for query in queries if query.strip()))
 
 
 def _search_profiles(queries: list[str], serper_api_key: str) -> list[dict]:
@@ -284,82 +323,96 @@ def _rank_profiles(
     if not profiles:
         return []
 
-    location_rule = (
-        f"Candidates must be located in {location}."
-        if location
-        else "Do not apply a location restriction."
-    )
-    experience_rule = (
-        f"Only include candidates with explicit title/snippet evidence of "
-        f"{experience_range} years of experience."
-        if experience_range != "any"
-        else "Respect the job description experience requirement when stated."
-    )
-    prompt = f"""
-Evaluate each candidate only against job-related evidence in their search-result
-title and snippet. Do not infer protected characteristics or use them in scoring.
-This is decision support for human review, not an automated hiring decision.
+    ranked = []
+    for batch_start in range(0, len(profiles), RANKING_BATCH_SIZE):
+        batch = profiles[batch_start : batch_start + RANKING_BATCH_SIZE]
+        profiles_by_id = {
+            f"profile-{batch_start + index}": profile
+            for index, profile in enumerate(batch)
+        }
+        candidate_input = [
+            {"ProfileID": profile_id, **profile}
+            for profile_id, profile in profiles_by_id.items()
+        ]
+        prompt = f"""
+Review each public LinkedIn search result using only its supplied title and
+snippet. Do not infer protected characteristics. This is decision support for
+human review, not an automated hiring decision.
 
-Rules:
-- {location_rule}
-- {experience_rule}
-- Candidate title or snippet must explicitly show "Open to Work", "#OpenToWork",
-  or "opentowork". Do not infer availability from the search query.
-- Check the job description's experience requirements where evidence exists.
-- Score role and skill relevance from 0 to 100. Do not invent missing evidence.
-- Mark "Shortlisted" true only when the profile has job-related evidence and
-  score >= {MIN_MATCH_SCORE}; this label is a review aid, not a hiring decision.
-- Return only candidates whose Name exactly matches one in the supplied list.
+Return every profile that satisfies the filters below, even if its match score
+is low. Do not return the same ProfileID more than once. Never invent evidence.
 
-Return JSON with "ranked_candidates": a list of objects containing "Name",
-"Score" (integer), "Reasoning" (short evidence-based explanation),
-"ExperienceYears" (integer from the supplied title/snippet, or null if not
-explicitly stated), and "Shortlisted" (boolean).
+Availability filter: include only profiles whose supplied title or snippet
+explicitly contains Open to Work, #OpenToWork, or opentowork.
+Requested city: {location or "none"}.
+When a city is requested, include a profile only when the supplied text clearly
+identifies that city as the candidate's current location. Do not count a city
+mentioned only as a school, university, employer, past job, or other entity.
+Return CurrentLocation and LocationEvidence, where LocationEvidence is an exact
+quote from the title or snippet that supports the candidate's current location.
+If the text shows a different country or city, exclude the profile.
+
+Experience filter: {experience_range}.
+If it is not "any", include only profiles with explicit experience years in
+that range. For "any", report ExperienceYears only if the text states the
+number directly. Do not infer years from titles, degrees, or dates.
+
+Score role and skill relevance from 0 to 100 using the job description. Mark
+Shortlisted true only if role evidence is present and score >= {MIN_MATCH_SCORE}.
+
+Return JSON with "ranked_candidates": objects containing ProfileID, Score,
+Reasoning, Shortlisted, ExperienceYears (integer or null), CurrentLocation,
+and LocationEvidence. Use the exact ProfileID from the supplied records.
 
 Job description:
 {description}
 
-Experience range: {experience_range if experience_range != "any" else f'{job["exp_min"]} to {job["exp_max"]} years when stated'}.
-Location filter: {location or "not specified"}.
+Experience range details: {experience_range if experience_range != "any" else f'{job["exp_min"]} to {job["exp_max"]} years if stated in the job description'}.
 Candidates:
-{json.dumps(profiles, ensure_ascii=True)}
+{json.dumps(candidate_input, ensure_ascii=True)}
 """
-    result = _json_completion(client, prompt)
-    profiles_by_name = {
-        profile["Name"].casefold(): profile for profile in profiles
-    }
-    ranked = []
-    for candidate in result.get("ranked_candidates", []):
-        if not isinstance(candidate, dict):
-            continue
-        name = str(candidate.get("Name") or "").strip()
-        profile = profiles_by_name.get(name.casefold())
-        if profile is None:
-            continue
-        score = _score_value(candidate.get("Score"))
-        raw_experience = candidate.get("ExperienceYears")
-        try:
-            experience_years = int(raw_experience)
-        except (TypeError, ValueError):
-            experience_years = None
-        evidence_years = _profile_experience_years(profile)
-        if experience_years not in evidence_years:
-            experience_years = None
-        if experience_range != "any":
-            minimum, maximum = EXPERIENCE_RANGES[experience_range]
-            if experience_years is None or not minimum <= experience_years <= maximum:
+        result = _json_completion(client, prompt)
+        for candidate in result.get("ranked_candidates", []):
+            if not isinstance(candidate, dict):
                 continue
-        ranked.append(
-            {
-                **profile,
-                "Score": min(score, 100),
-                "ExperienceYears": experience_years,
-                "Reasoning": str(candidate.get("Reasoning") or ""),
-                "Shortlisted": bool(candidate.get("Shortlisted"))
-                and score >= MIN_MATCH_SCORE,
-                "Profile URL": profile["URL"],
-            }
-        )
+            profile_id = str(candidate.get("ProfileID") or "")
+            profile = profiles_by_id.get(profile_id)
+            if profile is None:
+                continue
+
+            current_location = str(candidate.get("CurrentLocation") or "").strip()
+            location_evidence = str(candidate.get("LocationEvidence") or "").strip()
+            if not _matches_location_evidence(
+                profile, location, current_location, location_evidence
+            ):
+                continue
+
+            score = _score_value(candidate.get("Score"))
+            raw_experience = candidate.get("ExperienceYears")
+            try:
+                experience_years = int(raw_experience)
+            except (TypeError, ValueError):
+                experience_years = None
+            evidence_years = _profile_experience_years(profile)
+            if experience_years not in evidence_years:
+                experience_years = None
+            if experience_range != "any":
+                minimum, maximum = EXPERIENCE_RANGES[experience_range]
+                if experience_years is None or not minimum <= experience_years <= maximum:
+                    continue
+
+            ranked.append(
+                {
+                    **profile,
+                    "Score": score,
+                    "ExperienceYears": experience_years,
+                    "Location": current_location or location,
+                    "Reasoning": str(candidate.get("Reasoning") or ""),
+                    "Shortlisted": bool(candidate.get("Shortlisted"))
+                    and score >= MIN_MATCH_SCORE,
+                    "Profile URL": profile["URL"],
+                }
+            )
     return sorted(ranked, key=lambda candidate: candidate["Score"], reverse=True)
 
 
@@ -384,8 +437,8 @@ def search_candidates(
     profiles = [
         profile
         for profile in _search_profiles(queries, serper_api_key)
-        if _is_open_to_work(profile) and _matches_location(profile, location)
-    ]
+        if _is_open_to_work(profile)
+    ][:MAX_PROFILES_TO_RANK]
     ranked = _rank_profiles(
         client,
         description,
@@ -394,9 +447,13 @@ def search_candidates(
         location,
         experience_range=experience_range,
     )
-    if experience_range != "any":
-        eligible_urls = {candidate["URL"] for candidate in ranked}
-        profiles = [profile for profile in profiles if profile["URL"] in eligible_urls]
+    if location or experience_range != "any":
+        ranked_by_url = {candidate["URL"]: candidate for candidate in ranked}
+        profiles = [
+            {**profile, "Location": ranked_by_url[profile["URL"]]["Location"]}
+            for profile in profiles
+            if profile["URL"] in ranked_by_url
+        ]
     shortlisted = [
         candidate
         for candidate in ranked

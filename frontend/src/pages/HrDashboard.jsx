@@ -55,16 +55,11 @@ export default function HrDashboard() {
 
   const linkedin = searchResult?.linkedin;
   const candidates = linkedin?.all_candidates ?? [];
-  const rankedByName = new Map(
-    (linkedin?.ranked_candidates ?? []).map((candidate) => [
-      candidate.Name.toLowerCase(),
-      candidate,
-    ]),
+  const rankedByUrl = new Map(
+    (linkedin?.ranked_candidates ?? []).map((candidate) => [candidate.URL, candidate]),
   );
-  const shortlistedNames = new Set(
-    (linkedin?.shortlisted ?? []).map((candidate) =>
-      candidate.Name.toLowerCase(),
-    ),
+  const shortlistedUrls = new Set(
+    (linkedin?.shortlisted ?? []).map((candidate) => candidate.URL),
   );
 
   function addFiles(fileList) {
@@ -389,10 +384,8 @@ export default function HrDashboard() {
           ) : candidates.length > 0 ? (
             <div className="divide-y divide-line">
               {candidates.map((candidate, index) => {
-                const ranked = rankedByName.get(candidate.Name.toLowerCase());
-                const isShortlisted = shortlistedNames.has(
-                  candidate.Name.toLowerCase(),
-                );
+                const ranked = rankedByUrl.get(candidate.URL);
+                const isShortlisted = shortlistedUrls.has(candidate.URL);
                 return (
                 <article className="p-5" key={candidate.URL || candidate.Name}>
                   <div className="flex items-start gap-3">
@@ -410,6 +403,12 @@ export default function HrDashboard() {
                           <p className="mt-0.5 text-xs leading-5 text-slate-600">
                             {candidate.Title || "LinkedIn profile"}
                           </p>
+                          {candidate.Location && (
+                            <p className="mt-1 inline-flex items-center gap-1 text-[10px] text-slate-500">
+                              <MapPin size={11} />
+                              {candidate.Location}
+                            </p>
+                          )}
                         </div>
                         <a
                           className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line px-2.5 py-1.5 text-[10px] font-medium text-slate-600 transition hover:border-brand-200 hover:text-brand-700"
