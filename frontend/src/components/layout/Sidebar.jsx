@@ -1,5 +1,6 @@
 import {
   Activity,
+  BriefcaseBusiness,
   Bot,
   ChevronLeft,
   ChevronRight,
@@ -13,10 +14,13 @@ import { useEffect, useState } from "react";
 import { NavLink } from "react-router-dom";
 import { apiRequest } from "../../services/api.js";
 
-const navigation = [
+const salesNavigation = [
   { label: "Sales Dashboard", to: "/sales", icon: LayoutDashboard },
   { label: "Generated Leads", to: "/leads", icon: List },
   { label: "Monitoring Dashboard", to: "/monitoring", icon: Activity },
+];
+const hrNavigation = [
+  { label: "HR Dashboard", to: "/hr", icon: BriefcaseBusiness },
 ];
 
 function formatNumber(value) {
@@ -46,11 +50,14 @@ export default function Sidebar({
   onCloseMobile,
   onOpenSettings,
   apiConnected,
+  role,
 }) {
   const [openAIUsage, setOpenAIUsage] = useState(null);
   const [showCollapsedUsage, setShowCollapsedUsage] = useState(false);
+  const navigation = role === "hr" ? hrNavigation : salesNavigation;
 
   useEffect(() => {
+    if (role === "hr") return undefined;
     let active = true;
     function refreshUsage() {
       apiRequest({ method: "get", url: "/api/openai-usage" })
@@ -70,7 +77,7 @@ export default function Sidebar({
       window.clearInterval(timer);
       window.removeEventListener("focus", handleFocus);
     };
-  }, []);
+  }, [role]);
 
   useEffect(() => {
     if (!collapsed) {
@@ -117,10 +124,10 @@ export default function Sidebar({
             </div>
             <div className={`min-w-0 ${collapsed ? "lg:hidden" : ""}`}>
               <p className="truncate text-sm font-semibold tracking-tight text-ink">
-                AI Sales Agent
+                {role === "hr" ? "AI HR Workspace" : "AI Sales Agent"}
               </p>
               <p className="mt-0.5 text-[11px] font-medium text-muted">
-                OUTREACH WORKSPACE
+                {role === "hr" ? "TALENT WORKSPACE" : "OUTREACH WORKSPACE"}
               </p>
             </div>
           </div>
@@ -174,6 +181,7 @@ export default function Sidebar({
           </nav>
         </div>
 
+        {role !== "hr" && (
         <div
           data-collapsed-usage
           className={`mx-3 mt-6 rounded-xl border border-violet-100 bg-violet-50/70 p-4 ${
@@ -244,17 +252,20 @@ export default function Sidebar({
             </div>
           </div>
         </div>
+        )}
         </div>
 
         <div className="shrink-0 border-t border-line bg-white p-3">
-          <button
-            onClick={onOpenSettings}
-            title={collapsed ? "Settings" : undefined}
-            className="flex h-10 w-full items-center gap-3 rounded-lg px-3 text-[13px] font-medium text-slate-600 transition-colors hover:bg-canvas hover:text-ink"
-          >
-            <Settings size={18} strokeWidth={1.8} className="shrink-0" />
-            <span className={collapsed ? "lg:hidden" : ""}>Settings</span>
-          </button>
+          {role !== "hr" && (
+            <button
+              onClick={onOpenSettings}
+              title={collapsed ? "Settings" : undefined}
+              className="flex h-10 w-full items-center gap-3 rounded-lg px-3 text-[13px] font-medium text-slate-600 transition-colors hover:bg-canvas hover:text-ink"
+            >
+              <Settings size={18} strokeWidth={1.8} className="shrink-0" />
+              <span className={collapsed ? "lg:hidden" : ""}>Settings</span>
+            </button>
+          )}
           <button
             aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             onClick={onCollapse}
@@ -294,7 +305,7 @@ export default function Sidebar({
           )}
         </div>
       </aside>
-      {collapsed && showCollapsedUsage && (
+      {role !== "hr" && collapsed && showCollapsedUsage && (
         <div
           data-collapsed-usage
           aria-label="Live OpenAI billing details"

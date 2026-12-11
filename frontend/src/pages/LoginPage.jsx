@@ -1,10 +1,35 @@
 import { useState } from "react";
-import { ArrowRight, Bot, Eye, EyeOff, LockKeyhole, Mail } from "lucide-react";
+import {
+  ArrowRight,
+  Bot,
+  BriefcaseBusiness,
+  Eye,
+  EyeOff,
+  LockKeyhole,
+  Mail,
+  UsersRound,
+} from "lucide-react";
 import { apiRequest } from "../services/api.js";
+
+const demoAccounts = {
+  sales: {
+    label: "Sales workspace",
+    username: "marketing@demo.local",
+    password: "WelcomeDemo2026!",
+    description: "Prospecting and outreach",
+  },
+  hr: {
+    label: "HR workspace",
+    username: "hr@demo.local",
+    password: "HireDemo2026!",
+    description: "Hiring and candidate search",
+  },
+};
 
 export default function LoginPage({ onAuthenticated }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [selectedAccount, setSelectedAccount] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -19,12 +44,20 @@ export default function LoginPage({ onAuthenticated }) {
         url: "/api/auth/login",
         data: { username, password },
       });
-      onAuthenticated(session.username);
+      onAuthenticated(session.username, session.role);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
       setSubmitting(false);
     }
+  }
+
+  function chooseAccount(account) {
+    const credentials = demoAccounts[account];
+    setSelectedAccount(account);
+    setUsername(credentials.username);
+    setPassword(credentials.password);
+    setError("");
   }
 
   return (
@@ -44,7 +77,7 @@ export default function LoginPage({ onAuthenticated }) {
                 AI Sales Agent
               </span>
               <span className="mt-0.5 block text-[10px] font-medium tracking-[0.2em] text-blue-200">
-                OUTREACH WORKSPACE
+                SALES + TALENT WORKSPACE
               </span>
             </span>
           </div>
@@ -52,14 +85,14 @@ export default function LoginPage({ onAuthenticated }) {
           <div className="relative my-12">
             <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.07] px-3 py-1.5 text-[11px] font-medium text-blue-100">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-300" />
-              YOUR SALES WORKSPACE
+              SALES + HR WORKSPACES
             </div>
             <h1 className="max-w-md text-4xl font-semibold leading-[1.12] tracking-tight lg:text-[42px]">
-              Find the right leads. Build better conversations.
+              Find the right people for your team.
             </h1>
             <p className="mt-5 max-w-sm text-sm leading-6 text-blue-100/75">
-              Research prospects, review campaign-ready drafts, and manage
-              outreach from one focused workspace.
+              Switch between sales prospecting and HR hiring tools from one
+              focused workspace.
             </p>
             <div className="mt-9 flex items-center gap-3 text-xs text-blue-100/70">
               <span className="flex -space-x-2">
@@ -74,7 +107,7 @@ export default function LoginPage({ onAuthenticated }) {
                   </span>
                 ))}
               </span>
-              <span>Designed for thoughtful, human-reviewed outreach</span>
+              <span>Built for thoughtful, human-reviewed decisions</span>
             </div>
           </div>
 
@@ -91,16 +124,59 @@ export default function LoginPage({ onAuthenticated }) {
               </span>
             </div>
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-brand-600">
-              Welcome back
+              WELCOME BACK
             </p>
             <h2 className="mt-2 text-[28px] font-semibold tracking-tight text-ink">
-              Sign in to your workspace
+              Choose your workspace
             </h2>
             <p className="mt-2 text-sm leading-6 text-muted">
-              Use your marketing team demo account to continue.
+              Select an account to fill its demo login details.
             </p>
 
-            <form className="mt-8 space-y-5" onSubmit={handleSubmit}>
+            <div
+              aria-label="Choose account type"
+              className="mt-5 grid grid-cols-2 gap-3"
+            >
+              {Object.entries(demoAccounts).map(([account, details]) => {
+                const AccountIcon =
+                  account === "hr" ? UsersRound : BriefcaseBusiness;
+                const isSelected = selectedAccount === account;
+                return (
+                  <button
+                    aria-pressed={isSelected}
+                    className={`rounded-xl border p-3 text-left transition focus:outline-none focus:ring-4 focus:ring-brand-100 ${
+                      isSelected
+                        ? "border-brand-500 bg-brand-50 ring-2 ring-brand-100"
+                        : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
+                    }`}
+                    key={account}
+                    onClick={() => chooseAccount(account)}
+                    type="button"
+                  >
+                    <span
+                      className={`flex h-9 w-9 items-center justify-center rounded-lg ${
+                        isSelected
+                          ? "bg-brand-600 text-white"
+                          : "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      <AccountIcon size={17} />
+                    </span>
+                    <span className="mt-3 block text-xs font-semibold text-ink">
+                      {details.label}
+                    </span>
+                    <span className="mt-1 block text-[10px] leading-4 text-muted">
+                      {details.description}
+                    </span>
+                    <span className="mt-2 block truncate text-[9px] text-slate-400">
+                      {details.username}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <form className="mt-5 space-y-4" onSubmit={handleSubmit}>
               <label className="block">
                 <span className="mb-2 block text-xs font-medium text-slate-700">
                   Email or username
@@ -116,7 +192,7 @@ export default function LoginPage({ onAuthenticated }) {
                     autoFocus
                     className="h-12 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3 text-sm text-ink outline-none transition placeholder:text-slate-400 focus:border-brand-500 focus:ring-4 focus:ring-brand-100"
                     onChange={(event) => setUsername(event.target.value)}
-                    placeholder="marketing@demo.local"
+                    placeholder="Choose a workspace or enter username"
                     required
                     type="text"
                     value={username}
@@ -174,9 +250,9 @@ export default function LoginPage({ onAuthenticated }) {
               </button>
             </form>
 
-            <p className="mt-7 border-t border-slate-100 pt-5 text-center text-[11px] leading-5 text-slate-400">
-              Demo access is for local evaluation. Ask your workspace
-              administrator for the login details.
+            <p className="mt-5 border-t border-slate-100 pt-4 text-center text-[10px] leading-5 text-slate-400">
+              Demo accounts are for local evaluation only. Replace their
+              credentials before sharing access.
             </p>
           </div>
         </section>

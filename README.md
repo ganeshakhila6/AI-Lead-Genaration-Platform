@@ -143,8 +143,9 @@ and Brevo delivery.
    configure the Meta Cloud API credentials and an approved template as
    described above. For local development, keep webhook and automatic-follow-up
    settings disabled.
-    The demo login is `marketing@demo.local` with password
-    `WelcomeDemo2026!`. These shared demo credentials are for local testing only;
+    The marketing demo login is `marketing@demo.local` with password
+    `WelcomeDemo2026!`. The HR demo login is `hr@demo.local` with password
+    `HireDemo2026!`. These shared demo credentials are for local testing only;
     replace them before allowing other devices or users to access the app. Set
     `LOGIN_SESSION_SECRET` to a random secret when running multiple backend
     workers so signed login sessions remain valid across workers.

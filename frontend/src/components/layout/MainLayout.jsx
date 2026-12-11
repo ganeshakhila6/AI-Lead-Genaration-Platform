@@ -143,7 +143,7 @@ function SettingsDialog({ onClose }) {
   );
 }
 
-export default function MainLayout({ username, onLogout }) {
+export default function MainLayout({ username, role, onLogout }) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -176,6 +176,7 @@ export default function MainLayout({ username, onLogout }) {
             setSettingsOpen(true);
           }}
           apiConnected={apiConnected}
+          role={role}
         />
         <div
           className={`min-w-0 flex-1 transition-[margin] duration-200 ${

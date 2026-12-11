@@ -298,6 +298,18 @@ def _get_session_username(token: str | None) -> str | None:
         return None
 
 
+def _account_role(username: str | None) -> str | None:
+    if username is None:
+        return None
+    hr_username = os.getenv("HR_DEMO_LOGIN_USERNAME", "").strip()
+    return (
+        "hr"
+        if hr_username
+        and username.casefold() == hr_username.casefold()
+        else "sales"
+    )
+
+
 @app.middleware("http")
 async def require_login(request: Request, call_next):
     path = request.url.path
@@ -325,38 +337,60 @@ async def require_login(request: Request, call_next):
 
 @app.post("/api/auth/login")
 def login(payload: LoginRequest, request: Request, response: Response):
-    configured_username = os.getenv("DEMO_LOGIN_USERNAME", "").strip()
-    configured_password = os.getenv("DEMO_LOGIN_PASSWORD", "")
-    if not configured_username or not configured_password:
+    configured_accounts = [
+        (
+            os.getenv("DEMO_LOGIN_USERNAME", "").strip(),
+            os.getenv("DEMO_LOGIN_PASSWORD", ""),
+        ),
+        (
+            os.getenv("HR_DEMO_LOGIN_USERNAME", "").strip(),
+            os.getenv("HR_DEMO_LOGIN_PASSWORD", ""),
+        ),
+    ]
+    configured_accounts = [
+        (username, password)
+        for username, password in configured_accounts
+        if username and password
+    ]
+    if not configured_accounts:
         raise HTTPException(
             status_code=503,
             detail=(
-                "Demo login is not configured. Set DEMO_LOGIN_USERNAME and "
-                "DEMO_LOGIN_PASSWORD in the backend .env file."
+                "Demo login is not configured. Set a demo username and password "
+                "in the backend .env file."
             ),
         )
 
-    username_matches = hmac.compare_digest(
-        payload.username.strip().casefold().encode("utf-8"),
-        configured_username.casefold().encode("utf-8"),
-    )
-    password_matches = hmac.compare_digest(
-        payload.password.encode("utf-8"),
-        configured_password.encode("utf-8"),
-    )
-    if not (username_matches & password_matches):
+    authenticated_username = None
+    for configured_username, configured_password in configured_accounts:
+        username_matches = hmac.compare_digest(
+            payload.username.strip().casefold().encode("utf-8"),
+            configured_username.casefold().encode("utf-8"),
+        )
+        password_matches = hmac.compare_digest(
+            payload.password.encode("utf-8"),
+            configured_password.encode("utf-8"),
+        )
+        if username_matches & password_matches:
+            authenticated_username = configured_username
+
+    if authenticated_username is None:
         raise HTTPException(status_code=401, detail="Invalid username or password.")
 
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
-        value=_create_session_token(configured_username),
+        value=_create_session_token(authenticated_username),
         max_age=SESSION_DURATION_SECONDS,
         httponly=True,
         secure=request.url.scheme == "https",
         samesite="strict",
         path="/",
     )
-    return {"authenticated": True, "username": configured_username}
+    return {
+        "authenticated": True,
+        "username": authenticated_username,
+        "role": _account_role(authenticated_username),
+    }
 
 
 @app.get("/api/auth/session")
@@ -364,7 +398,11 @@ def auth_session(request: Request):
     username = _get_session_username(
         request.cookies.get(SESSION_COOKIE_NAME)
     )
-    return {"authenticated": username is not None, "username": username}
+    return {
+        "authenticated": username is not None,
+        "username": username,
+        "role": _account_role(username),
+    }
 
 
 @app.post("/api/auth/logout")
