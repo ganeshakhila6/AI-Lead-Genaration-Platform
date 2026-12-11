@@ -2,10 +2,10 @@ import { LogOut, Menu } from "lucide-react";
 import { useLocation } from "react-router-dom";
 
 const pageTitles = {
-  "/hr": { title: "HR Dashboard" },
-  "/sales": { title: "Sales Dashboard" },
-  "/leads": { title: "Generated Leads" },
-  "/monitoring": { title: "Monitoring Dashboard" },
+  "/hr": { title: "Talent acquisition", eyebrow: "Hiring workspace" },
+  "/sales": { title: "Sales dashboard", eyebrow: "Sales workspace" },
+  "/leads": { title: "Generated leads", eyebrow: "Prospecting" },
+  "/monitoring": { title: "Monitoring", eyebrow: "Campaign activity" },
 };
 
 export default function Header({
@@ -17,15 +17,17 @@ export default function Header({
     ? pathname.endsWith("/email")
       ? {
           title: "Group email",
+          eyebrow: "Lead management",
         }
       : {
           title: "Group companies",
+          eyebrow: "Lead management",
         }
     : pageTitles[pathname] ?? pageTitles["/sales"];
 
   return (
-    <header className="sticky top-0 z-20 border-b border-line bg-white/95 backdrop-blur">
-      <div className="flex min-h-[72px] items-center justify-between gap-4 px-4 sm:px-7">
+    <header className="sticky top-0 z-20 border-b border-line/80 bg-white/90 shadow-[0_1px_8px_rgba(20,36,61,0.025)] backdrop-blur-xl">
+      <div className="flex min-h-[72px] items-center justify-between gap-4 px-4 sm:px-7 xl:px-9">
         <div className="flex min-w-0 items-center gap-3">
           <button
             aria-label="Open navigation"
@@ -35,7 +37,10 @@ export default function Header({
             <Menu size={19} />
           </button>
           <div className="min-w-0">
-            <h1 className="text-[17px] font-semibold tracking-tight text-ink">
+            <p className="mb-0.5 text-[9px] font-semibold uppercase tracking-[0.16em] text-brand-600">
+              {page.eyebrow}
+            </p>
+            <h1 className="text-[16px] font-semibold tracking-tight text-ink sm:text-[17px]">
               {page.title}
             </h1>
           </div>
@@ -43,7 +48,7 @@ export default function Header({
 
         <div className="flex shrink-0 items-center gap-2 sm:gap-3">
           <button
-            className="flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-ink"
+            className="flex items-center gap-1.5 rounded-xl border border-transparent px-3 py-2 text-xs font-medium text-slate-600 transition-colors hover:border-line hover:bg-slate-50 hover:text-ink"
             onClick={onLogout}
             type="button"
           >

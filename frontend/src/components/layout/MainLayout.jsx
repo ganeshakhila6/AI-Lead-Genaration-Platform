@@ -171,7 +171,7 @@ export default function MainLayout({ role, onLogout }) {
             onOpenMobileMenu={() => setMobileOpen(true)}
             onLogout={onLogout}
           />
-          <main key={role} className="workspace-transition mx-auto w-full max-w-[1500px] px-4 py-6 sm:px-7 sm:py-8">
+          <main key={role} className="workspace-transition mx-auto w-full max-w-[1600px] px-4 py-5 sm:px-7 sm:py-7 xl:px-9">
             <Outlet />
           </main>
         </div>

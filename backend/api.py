@@ -250,6 +250,11 @@ class HRCandidateSearchRequest(BaseModel):
         default="any",
         pattern=r"^(any|0-2|3-5|6-10|10\+)$",
     )
+    industry: str = Field(
+        default="",
+        max_length=40,
+        pattern=r"^(|IT & Software|Healthcare|Banking & Finance|Education|Manufacturing|Retail & E-commerce|Telecommunications|Consulting)$",
+    )
 
 
 class LeadContactUpdate(BaseModel):
@@ -430,13 +435,12 @@ def hr_candidate_search(payload: HRCandidateSearchRequest, request: Request):
 
     description = f"Job title: {payload.job_title}\n\n{payload.description}"
     try:
-        if payload.experience_range != "any":
-            return search_candidates(
-                description,
-                location=payload.location,
-                experience_range=payload.experience_range,
-            )
-        return search_candidates(description, location=payload.location)
+        return search_candidates(
+            description,
+            location=payload.location,
+            experience_range=payload.experience_range,
+            industry=payload.industry,
+        )
     except CandidateSearchConfigurationError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except CandidateSearchProviderError as error:

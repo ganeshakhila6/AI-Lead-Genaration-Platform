@@ -12,16 +12,54 @@ from openai import OpenAI, OpenAIError
 
 
 logger = logging.getLogger(__name__)
-RESULTS_PER_QUERY = 20
+# Serper's free tier rejects larger result pages and exact phrase / Boolean
+# operators. Keep each request within the supported page size and use plain
+# keywords; the ranking stage applies the precise availability/location filters.
+RESULTS_PER_QUERY = 10
+PAGINATED_QUERY_COUNT = 4
+SERPER_PAGES_PER_QUERY = 2
 RANKING_BATCH_SIZE = 20
 MAX_PROFILES_TO_RANK = 80
-MIN_MATCH_SCORE = 50
+MIN_MATCH_SCORE = 80
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 EXPERIENCE_RANGES = {
     "0-2": (0, 2),
     "3-5": (3, 5),
     "6-10": (6, 10),
     "10+": (10, 50),
+}
+INDUSTRY_SEARCH_TERMS = {
+    "IT & Software": (
+        "software", "information technology", "technology", "developer",
+        "cloud computing", "cybersecurity", "data engineering",
+    ),
+    "Healthcare": (
+        "healthcare", "health care", "hospital", "medical", "clinical",
+        "pharma", "pharmaceutical", "health system", "nursing",
+    ),
+    "Banking & Finance": (
+        "banking", "financial services", "finance", "fintech", "insurance",
+        "investment", "payments", "credit", "JPMorgan", "HDFC Bank", "ICICI Bank",
+    ),
+    "Education": (
+        "education", "university", "college", "school", "edtech", "academic",
+    ),
+    "Manufacturing": (
+        "manufacturing", "industrial", "automotive", "production", "factory",
+        "semiconductor", "aerospace", "supply chain",
+    ),
+    "Retail & E-commerce": (
+        "retail", "ecommerce", "e-commerce", "marketplace", "consumer goods",
+        "merchandising",
+    ),
+    "Telecommunications": (
+        "telecommunications", "telecom", "wireless", "network operator",
+        "mobile network",
+    ),
+    "Consulting": (
+        "consulting", "consultant", "advisory", "professional services",
+        "management consulting",
+    ),
 }
 
 
@@ -145,38 +183,28 @@ def _score_value(value) -> int:
         return 0
 
 
-def _is_open_to_work(profile: dict) -> bool:
-    """Require explicit Open to Work evidence in LinkedIn's indexed result."""
-    evidence = f"{profile.get('Title', '')} {profile.get('Snippet', '')}"
-    return bool(
-        re.search(
-            r"#?open\s*to\s*work|#?opentowork",
-            evidence,
-            flags=re.IGNORECASE,
-        )
-    )
-
-
-def _matches_location_evidence(
-    profile: dict,
-    requested_location: str,
-    current_location: str,
-    quoted_evidence: str,
-) -> bool:
-    """Accept a city only when the model's current-location claim is source-backed."""
+def _matches_location_evidence(profile: dict, requested_location: str) -> bool:
+    """Match a city from indexed source text instead of relying on model output."""
     if not requested_location:
         return True
     requested = requested_location.casefold().strip()
-    current = current_location.casefold().strip()
-    quote = quoted_evidence.casefold().strip()
     source = f"{profile.get('Title', '')} {profile.get('Snippet', '')}".casefold()
     return bool(
         requested
-        and requested in current
-        and requested in quote
-        and quote in source
-        and current in source
+        and re.search(rf"\b{re.escape(requested)}\b", source)
         and _has_current_location_context(source, requested)
+    )
+
+
+def _matches_industry(profile: dict, industry: str) -> bool:
+    """Require industry evidence in the indexed profile text when selected."""
+    terms = INDUSTRY_SEARCH_TERMS.get(industry)
+    if not terms:
+        return True
+    evidence = f"{profile.get('Title', '')} {profile.get('Snippet', '')}"
+    return any(
+        re.search(rf"(?<!\w){re.escape(term)}(?!\w)", evidence, re.IGNORECASE)
+        for term in terms
     )
 
 
@@ -185,14 +213,16 @@ def _has_current_location_context(source: str, location: str) -> bool:
         r"\b(university|college|school|institute|academy|campus|graduated|studied|alumni)\b",
         flags=re.IGNORECASE,
     )
-    for segment in re.split(r"[.!?|\n•]+", source):
+    location_marker = re.compile(
+        rf"\b(?:based in|located in|current location(?:\s+is)?)\s*:?[\s]+{re.escape(location)}\b|"
+        rf"\blocation\s*:\s*{re.escape(location)}\b",
+        flags=re.IGNORECASE,
+    )
+    # LinkedIn commonly separates current location from education with middots.
+    for segment in re.split(r"[.!?|\n\u2022\u00b7]+|\s+[\u2013\u2014]\s+", source):
         if location not in segment:
             continue
-        if education_terms.search(segment) and not re.search(
-            r"\b(based in|located in|current location)\b|\blocation\s*:",
-            segment,
-            flags=re.IGNORECASE,
-        ):
+        if education_terms.search(segment) and not location_marker.search(segment):
             continue
         return True
     return False
@@ -200,116 +230,267 @@ def _has_current_location_context(source: str, location: str) -> bool:
 
 def _profile_experience_years(profile: dict) -> set[int]:
     evidence = f"{profile.get('Title', '')} {profile.get('Snippet', '')}"
-    after_experience = {
+    years = {
         int(match.group(1))
         for match in re.finditer(
-            r"\b(\d{1,2})\+?\s*(?:years?|yrs?)\s+(?:of\s+)?experience\b",
+            r"\b(\d{1,2})\s+(?:years?|yrs?)(?:\s+of)?\s+"
+            r"(?:(?:IT|professional|overall|total|work|career|industry)\s+)?experience\b"
+            r"(?!\s+in\b)",
             evidence,
             flags=re.IGNORECASE,
         )
     }
-    after_label = {
+    years.update(
         int(match.group(1))
         for match in re.finditer(
-            r"\bexperience\s*:?\s*(\d{1,2})\+?\s*(?:years?|yrs?)\b",
+            r"\bexperience\s*:?\s*(\d{1,2})\s*(?:years?|yrs?)\b",
+            evidence,
+            flags=re.IGNORECASE,
+        )
+    )
+    for match in re.finditer(
+        r"\b(\d{1,2})\s*(?:-|\u2013|to)\s*(\d{1,2})\s*"
+        r"(?:years?|yrs?)(?:\s+of)?\s+(?:(?:IT|professional|overall|total|work|career|industry)\s+)?experience\b"
+        r"(?!\s+in\b)",
+        evidence,
+        flags=re.IGNORECASE,
+    ):
+        lower, upper = (int(value) for value in match.groups())
+        if lower <= upper <= 50:
+            years.update(range(lower, upper + 1))
+    return {year for year in years if 0 <= year <= 50}
+
+
+def _profile_experience_minimums(profile: dict) -> set[int]:
+    """Return lower bounds such as 6+ years; these are not exact bounded values."""
+    evidence = f"{profile.get('Title', '')} {profile.get('Snippet', '')}"
+    minimums = {
+        int(match.group(1))
+        for match in re.finditer(
+            r"\b(\d{1,2})\+\s*(?:years?|yrs?)(?:\s+of)?\s+"
+            r"(?:(?:IT|professional|overall|total|work|career|industry)\s+)?experience\b"
+            r"(?!\s+in\b)",
             evidence,
             flags=re.IGNORECASE,
         )
     }
-    return after_experience | after_label
+    minimums.update(
+        int(match.group(1))
+        for match in re.finditer(
+            r"\b(\d{1,2})\+\s*exp\s+years?\s+of\s+"
+            r"(?:(?:IT|professional|overall|total|work|career|industry)\s+)?experience\b",
+            evidence,
+            flags=re.IGNORECASE,
+        )
+    )
+    return {year for year in minimums if 0 <= year <= 50}
 
 
-def _candidate_queries(job: dict, location: str) -> list[str]:
+def _profile_experience_display(profile: dict, experience_range: str) -> tuple[int | None, bool]:
+    exact_years = _profile_experience_years(profile)
+    if len(exact_years) == 1:
+        return next(iter(exact_years)), False
+    if experience_range in {"any", "10+"}:
+        eligible_minimums = [
+            year
+            for year in _profile_experience_minimums(profile)
+            if experience_range == "any" or year >= 10
+        ]
+        if eligible_minimums:
+            return min(eligible_minimums), True
+    return None, False
+
+
+def _candidate_queries(
+    job: dict,
+    location: str,
+    experience_range: str = "any",
+    industry: str = "",
+) -> list[str]:
     keywords = [item.strip() for item in job["keywords"].split(",") if item.strip()]
-    primary_keywords = " ".join(keywords[:4]) or job["role"]
-    secondary_keywords = " ".join(keywords[4:8])
     alternate_titles = [
         title.strip() for title in job["role_alt"].split(",") if title.strip()
     ]
-    alternate_query = " OR ".join(
-        f'"{title}"' for title in alternate_titles[:3]
-    ) or f'"{job["role"]}"'
-    location_query = f'"{location}"' if location else ""
-    open_to_work = '("Open to Work" OR "#OpenToWork" OR "opentowork")'
-    queries = [
-        f'site:linkedin.com/in/ "{job["role"]}" {location_query} {open_to_work}',
-        f"site:linkedin.com/in/ ({alternate_query}) {location_query} {open_to_work}",
-        f"site:linkedin.com/in/ {primary_keywords} {location_query} {open_to_work}",
-        f'site:linkedin.com/in/ "{job["role"]}" {location_query}',
-        f"site:linkedin.com/in/ ({alternate_query}) {location_query}",
-        f"site:linkedin.com/in/ {primary_keywords} {location_query}",
-        (
-            f"site:linkedin.com/in/ {secondary_keywords} "
-            f"{location_query}"
+    location_query = location.strip()
+    role = job["role"].strip()
+    industry_terms = INDUSTRY_SEARCH_TERMS.get(industry, ())
+    query_parts = []
+    if industry_terms:
+        lead_industry_term = industry_terms[0]
+        query_parts.extend(
+            f"{role} {location_query} {term}" for term in industry_terms[:2]
         )
-        if secondary_keywords
-        else "",
-        (
-            f'site:linkedin.com/in/ ("{job["seniority"]}") '
-            f'"{job["role"]}" {location_query} {open_to_work}'
-        ),
-        (
-            f'site:linkedin.com/in/ ("senior" OR "lead" OR "staff" OR "principal") '
-            f"{primary_keywords} {location_query} {open_to_work}"
-        ),
-    ]
-    return list(dict.fromkeys(query.strip() for query in queries if query.strip()))
+        if experience_range != "any":
+            minimum, maximum = EXPERIENCE_RANGES[experience_range]
+            if experience_range == "10+":
+                experience_terms = (10, 15, 20)
+            else:
+                experience_terms = (minimum, (minimum + maximum) // 2, maximum)
+            query_parts.extend(
+                f"{role} {location_query} {years} years experience {lead_industry_term}"
+                for years in dict.fromkeys(experience_terms)
+            )
+            query_parts.extend(
+                f"{title} {location_query} {lead_industry_term}"
+                for title in alternate_titles[:1]
+            )
+            query_parts.extend(
+                f"{keyword} {location_query} {lead_industry_term}"
+                for keyword in keywords[:2]
+            )
+        else:
+            query_parts.extend(
+                f"{title} {location_query} {lead_industry_term}"
+                for title in alternate_titles[:3]
+            )
+            query_parts.extend(
+                f"{keyword} {location_query} {lead_industry_term}"
+                for keyword in keywords[:3]
+            )
+        query_parts.append(f"{location_query} {lead_industry_term}")
+    else:
+        query_parts = [f"{role} {location_query}"]
+        if experience_range != "any":
+            minimum, maximum = EXPERIENCE_RANGES[experience_range]
+            if experience_range == "10+":
+                experience_terms = (10, 15, 20)
+            else:
+                experience_terms = (minimum, (minimum + maximum) // 2, maximum)
+            query_parts.extend(
+                f"{role} {location_query} {years} years experience"
+                for years in dict.fromkeys(experience_terms)
+            )
+            query_parts.extend(
+                f"{title} {location_query}" for title in alternate_titles[:1]
+            )
+            query_parts.extend(
+                f"{keyword} {location_query}" for keyword in keywords[:2]
+            )
+        else:
+            query_parts.extend(
+                f"{title} {location_query}" for title in alternate_titles[:3]
+            )
+            query_parts.extend(
+                f"{keyword} {location_query}" for keyword in keywords[:3]
+            )
+        query_parts.append(location_query if location_query else role)
+
+    queries = []
+    for part in query_parts:
+        query = " ".join(f"site:linkedin.com/in/ {part}".split())
+        if query not in queries:
+            queries.append(query)
+        if len(queries) == 10:
+            break
+    return queries
 
 
-def _search_profiles(queries: list[str], serper_api_key: str) -> list[dict]:
+def _search_profiles(
+    queries: list[str], serper_api_key: str
+) -> tuple[list[dict], dict[str, int]]:
     profiles = []
     seen_urls = set()
+    successful_queries = 0
+    attempted_queries = 0
+    last_provider_message = "LinkedIn-indexed profile search failed. Check Serper access and retry."
 
     for query_index, query in enumerate(queries, start=1):
-        try:
-            response = requests.post(
-                "https://google.serper.dev/search",
-                headers={
-                    "X-API-KEY": serper_api_key,
-                    "Content-Type": "application/json",
-                },
-                json={"q": query, "num": RESULTS_PER_QUERY},
-                timeout=15,
-            )
-            response.raise_for_status()
-            payload = response.json()
-        except (requests.RequestException, ValueError) as error:
-            logger.exception("Serper candidate search query %d failed", query_index)
-            raise CandidateSearchProviderError(
-                "LinkedIn-indexed profile search failed. Check Serper access and retry."
-            ) from error
+        pages = (
+            SERPER_PAGES_PER_QUERY
+            if query_index <= PAGINATED_QUERY_COUNT
+            else 1
+        )
+        for page in range(1, pages + 1):
+            attempted_queries += 1
+            try:
+                response = requests.post(
+                    "https://google.serper.dev/search",
+                    headers={
+                        "X-API-KEY": serper_api_key,
+                        "Content-Type": "application/json",
+                    },
+                    json={"q": query, "num": RESULTS_PER_QUERY, "page": page},
+                    timeout=15,
+                )
+                response.raise_for_status()
+                payload = response.json()
+                successful_queries += 1
+            except (requests.RequestException, ValueError) as error:
+                status = getattr(getattr(error, "response", None), "status_code", None)
+                if status == 400:
+                    try:
+                        provider_message = str(error.response.json().get("message", ""))
+                    except (ValueError, AttributeError):
+                        provider_message = ""
+                    message = (
+                        "Serper rejected the search request. Queries use plain keywords "
+                        "and 10 results per page; check the Serper plan if the error persists."
+                    )
+                    logger.warning(
+                        "Serper rejected candidate query %d page %d (HTTP 400): %s",
+                        query_index,
+                        page,
+                        provider_message or "unsupported query or request size",
+                    )
+                elif status in {401, 403}:
+                    logger.warning("Serper credentials/access rejected (HTTP %s)", status)
+                    message = "Serper rejected the configured API key or account access. Check SERPER_API_KEY and plan access."
+                elif status == 429:
+                    logger.warning("Serper rate limited candidate query %d page %d", query_index, page)
+                    message = "Serper rate limited candidate search. Wait briefly and retry."
+                else:
+                    logger.warning(
+                        "Serper candidate search query %d page %d failed (%s)",
+                        query_index,
+                        page,
+                        type(error).__name__,
+                    )
+                    message = "LinkedIn-indexed profile search failed. Check Serper access and retry."
+                last_provider_message = message
+                continue
 
-        for item in payload.get("organic", []):
-            parsed_url = urlsplit(item.get("link", ""))
-            if (
-                parsed_url.hostname not in {"linkedin.com", "www.linkedin.com"}
-                or not parsed_url.path.startswith("/in/")
+            for item in payload.get("organic", []):
+                parsed_url = urlsplit(item.get("link", ""))
+                hostname = (parsed_url.hostname or "").casefold().rstrip(".")
+                if (
+                    not (
+                        hostname == "linkedin.com"
+                        or hostname.endswith(".linkedin.com")
+                    )
+                    or not parsed_url.path.startswith("/in/")
+                ):
+                    continue
+                profile_url = f"https://www.linkedin.com{parsed_url.path.rstrip('/')}"
+                if profile_url in seen_urls:
+                    continue
+
+                title = str(item.get("title") or "").strip()
+                name = title.split(" - ", 1)[0].split(" | ", 1)[0].strip()
+                if not name:
+                    continue
+                profiles.append(
+                    {
+                        "Name": name,
+                        "Source": "LinkedIn",
+                        "Company": "",
+                        "Title": title,
+                        "Snippet": str(item.get("snippet") or ""),
+                        "URL": profile_url,
+                    }
+                )
+                seen_urls.add(profile_url)
+
+            if attempted_queries < len(queries) + min(
+                len(queries), PAGINATED_QUERY_COUNT
             ):
-                continue
-            profile_url = f"https://www.linkedin.com{parsed_url.path.rstrip('/')}"
-            if profile_url in seen_urls:
-                continue
+                time.sleep(0.3)
 
-            title = str(item.get("title") or "").strip()
-            name = title.split(" - ", 1)[0].split(" | ", 1)[0].strip()
-            if not name:
-                continue
-            profiles.append(
-                {
-                    "Name": name,
-                    "Source": "LinkedIn",
-                    "Company": "",
-                    "Title": title,
-                    "Snippet": str(item.get("snippet") or ""),
-                    "URL": profile_url,
-                }
-            )
-            seen_urls.add(profile_url)
-
-        if query_index < len(queries):
-            time.sleep(0.3)
-
-    return profiles
+    if successful_queries == 0:
+        raise CandidateSearchProviderError(last_provider_message)
+    return profiles, {
+        "attempted": attempted_queries,
+        "successful": successful_queries,
+    }
 
 
 def _rank_profiles(
@@ -319,6 +500,7 @@ def _rank_profiles(
     job: dict,
     location: str,
     experience_range: str = "any",
+    industry: str = "",
 ) -> list[dict]:
     if not profiles:
         return []
@@ -339,39 +521,27 @@ Review each public LinkedIn search result using only its supplied title and
 snippet. Do not infer protected characteristics. This is decision support for
 human review, not an automated hiring decision.
 
-Return every profile that satisfies the filters below, even if its match score
-is low. Do not return the same ProfileID more than once. Never invent evidence.
+Return every supplied profile exactly once, even if its match score is low.
+Do not exclude profiles based on availability, location, or experience; the
+application checks those filters against the source snippets. Never invent
+experience years or location details.
 
-Availability filter: include only profiles whose supplied title or snippet
-explicitly contains Open to Work, #OpenToWork, or opentowork.
-Requested city: {location or "none"}.
-When a city is requested, include a profile only when the supplied text clearly
-identifies that city as the candidate's current location. Do not count a city
-mentioned only as a school, university, employer, past job, or other entity.
-Return CurrentLocation and LocationEvidence, where LocationEvidence is an exact
-quote from the title or snippet that supports the candidate's current location.
-If the text shows a different country or city, exclude the profile.
+Target industry: {industry or "any"}.
+Score role, skills, and the selected industry's relevance from 0 to 100 using
+the job description and supplied text. Mark Shortlisted true only if role
+evidence is present and score >= {MIN_MATCH_SCORE}.
 
-Experience filter: {experience_range}.
-If it is not "any", include only profiles with explicit experience years in
-that range. For "any", report ExperienceYears only if the text states the
-number directly. Do not infer years from titles, degrees, or dates.
-
-Score role and skill relevance from 0 to 100 using the job description. Mark
-Shortlisted true only if role evidence is present and score >= {MIN_MATCH_SCORE}.
-
-Return JSON with "ranked_candidates": objects containing ProfileID, Score,
-Reasoning, Shortlisted, ExperienceYears (integer or null), CurrentLocation,
-and LocationEvidence. Use the exact ProfileID from the supplied records.
+Return JSON with "ranked_candidates" objects containing ProfileID, Score,
+Reasoning, and Shortlisted. Use the exact ProfileID from the supplied records.
 
 Job description:
 {description}
 
-Experience range details: {experience_range if experience_range != "any" else f'{job["exp_min"]} to {job["exp_max"]} years if stated in the job description'}.
 Candidates:
 {json.dumps(candidate_input, ensure_ascii=True)}
 """
         result = _json_completion(client, prompt)
+        returned_profile_ids = set()
         for candidate in result.get("ranked_candidates", []):
             if not isinstance(candidate, dict):
                 continue
@@ -379,37 +549,41 @@ Candidates:
             profile = profiles_by_id.get(profile_id)
             if profile is None:
                 continue
-
-            current_location = str(candidate.get("CurrentLocation") or "").strip()
-            location_evidence = str(candidate.get("LocationEvidence") or "").strip()
-            if not _matches_location_evidence(
-                profile, location, current_location, location_evidence
-            ):
-                continue
+            returned_profile_ids.add(profile_id)
 
             score = _score_value(candidate.get("Score"))
-            raw_experience = candidate.get("ExperienceYears")
-            try:
-                experience_years = int(raw_experience)
-            except (TypeError, ValueError):
-                experience_years = None
-            evidence_years = _profile_experience_years(profile)
-            if experience_years not in evidence_years:
-                experience_years = None
-            if experience_range != "any":
-                minimum, maximum = EXPERIENCE_RANGES[experience_range]
-                if experience_years is None or not minimum <= experience_years <= maximum:
-                    continue
+            experience_years, experience_is_minimum = _profile_experience_display(
+                profile, experience_range
+            )
 
             ranked.append(
                 {
                     **profile,
                     "Score": score,
                     "ExperienceYears": experience_years,
-                    "Location": current_location or location,
+                    "ExperienceIsMinimum": experience_is_minimum,
+                    "Location": location if location else "",
                     "Reasoning": str(candidate.get("Reasoning") or ""),
                     "Shortlisted": bool(candidate.get("Shortlisted"))
                     and score >= MIN_MATCH_SCORE,
+                    "Profile URL": profile["URL"],
+                }
+            )
+        for profile_id, profile in profiles_by_id.items():
+            if profile_id in returned_profile_ids:
+                continue
+            experience_years, experience_is_minimum = _profile_experience_display(
+                profile, experience_range
+            )
+            ranked.append(
+                {
+                    **profile,
+                    "Score": 0,
+                    "ExperienceYears": experience_years,
+                    "ExperienceIsMinimum": experience_is_minimum,
+                    "Location": location if location else "",
+                    "Reasoning": "No AI match score was returned; review the profile manually.",
+                    "Shortlisted": False,
                     "Profile URL": profile["URL"],
                 }
             )
@@ -420,6 +594,7 @@ def search_candidates(
     description: str,
     location: str = "",
     experience_range: str = "any",
+    industry: str = "",
 ) -> dict:
     """Analyze a JD, find public LinkedIn-indexed profiles, and rank matches."""
     serper_api_key = os.getenv("SERPER_API_KEY", "").strip()
@@ -431,14 +606,51 @@ def search_candidates(
     client = _client()
     job = _analyze_job_description(client, description)
     location = location.strip()
+    industry = industry.strip()
     if experience_range != "any":
         job["exp_min"], job["exp_max"] = EXPERIENCE_RANGES[experience_range]
-    queries = _candidate_queries(job, location)
-    profiles = [
+    queries = _candidate_queries(job, location, experience_range, industry)
+    indexed_profiles, search_stats = _search_profiles(queries, serper_api_key)
+    industry_profiles = [
         profile
-        for profile in _search_profiles(queries, serper_api_key)
-        if _is_open_to_work(profile)
-    ][:MAX_PROFILES_TO_RANK]
+        for profile in indexed_profiles
+        if _matches_industry(profile, industry)
+    ]
+    location_profiles = [
+        profile
+        for profile in industry_profiles
+        if _matches_location_evidence(profile, location)
+    ]
+    if experience_range != "any":
+        minimum, maximum = EXPERIENCE_RANGES[experience_range]
+        filtered_profiles = [
+            profile
+            for profile in location_profiles
+            if any(
+                minimum <= years <= maximum
+                for years in _profile_experience_years(profile)
+            )
+            or (
+                experience_range == "10+"
+                and any(
+                    years >= 10
+                    for years in _profile_experience_minimums(profile)
+                )
+            )
+        ]
+    else:
+        filtered_profiles = location_profiles
+
+    open_to_work_profiles = [
+        profile
+        for profile in indexed_profiles
+        if re.search(
+            r"#?open\s*to\s*work|#?opentowork",
+            f"{profile.get('Title', '')} {profile.get('Snippet', '')}",
+            flags=re.IGNORECASE,
+        )
+    ]
+    profiles = filtered_profiles[:MAX_PROFILES_TO_RANK]
     ranked = _rank_profiles(
         client,
         description,
@@ -446,14 +658,17 @@ def search_candidates(
         job,
         location,
         experience_range=experience_range,
+        industry=industry,
     )
-    if location or experience_range != "any":
-        ranked_by_url = {candidate["URL"]: candidate for candidate in ranked}
-        profiles = [
-            {**profile, "Location": ranked_by_url[profile["URL"]]["Location"]}
-            for profile in profiles
-            if profile["URL"] in ranked_by_url
-        ]
+    ranked = [
+        candidate for candidate in ranked if candidate["Score"] >= MIN_MATCH_SCORE
+    ]
+    ranked_by_url = {candidate["URL"]: candidate for candidate in ranked}
+    profiles = [
+        {**profile, "Location": location if location else ""}
+        for profile in profiles
+        if profile["URL"] in ranked_by_url
+    ]
     shortlisted = [
         candidate
         for candidate in ranked
@@ -465,6 +680,7 @@ def search_candidates(
             **job,
             "location": location,
             "experience_range": experience_range,
+            "industry": industry,
         },
         "linkedin": {
             "all_candidates": profiles,
@@ -472,9 +688,16 @@ def search_candidates(
             "shortlisted": shortlisted,
             "stats": {
                 "profiles_found": len(profiles),
+                "profiles_indexed": len(indexed_profiles),
+                "profiles_industry_matched": len(industry_profiles),
+                "profiles_open_to_work": len(open_to_work_profiles),
+                "profiles_location_matched": len(location_profiles),
+                "profiles_experience_matched": len(filtered_profiles),
                 "profiles_ranked": len(ranked),
                 "profiles_shortlisted": len(shortlisted),
-                "queries_run": len(queries),
+                "queries_run": search_stats["attempted"],
+                "queries_succeeded": search_stats["successful"],
+                "query_terms": len(queries),
             },
         },
     }

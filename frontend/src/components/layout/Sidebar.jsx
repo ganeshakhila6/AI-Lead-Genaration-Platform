@@ -12,6 +12,7 @@ import {
 import { useEffect, useState } from "react";
 import { NavLink } from "react-router-dom";
 import sprintparkLogo from "../../assets/sprintpark-logo.png";
+import sprintparkMark from "../../assets/sprintpark-mark.png";
 import { apiRequest } from "../../services/api.js";
 
 const salesNavigation = [
@@ -116,13 +117,20 @@ export default function Sidebar({
           collapsed ? "lg:w-[76px]" : "lg:w-[260px]"
         } ${mobileOpen ? "translate-x-0" : "max-lg:-translate-x-full"}`}
       >
-        <div className="flex h-[72px] shrink-0 items-center justify-between border-b border-line px-5">
-          <div className="flex min-w-0 flex-1 items-center">
+        <div className={`flex h-[72px] shrink-0 items-center justify-between border-b border-line/80 bg-white ${collapsed ? "px-[18px] lg:justify-center lg:px-0" : "px-5"}`}>
+          <div className={`flex min-w-0 items-center ${collapsed ? "lg:flex-none" : "flex-1"}`}>
             <img
               alt="SprintPark"
               className={`h-auto w-[220px] max-w-full object-contain ${collapsed ? "lg:hidden" : ""}`}
               src={sprintparkLogo}
             />
+            {collapsed && (
+              <img
+                alt="SprintPark"
+                className="hidden h-9 w-9 shrink-0 object-contain lg:block"
+                src={sprintparkMark}
+              />
+            )}
           </div>
           <button
             aria-label="Close navigation"
@@ -134,7 +142,7 @@ export default function Sidebar({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto pb-4">
-          <div className="px-3 pt-7">
+          <div className="px-3 pt-6">
           <p
             className={`mb-2 px-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400 ${
               collapsed ? "lg:hidden" : ""
@@ -142,7 +150,7 @@ export default function Sidebar({
           >
             Workspace
           </p>
-          <nav aria-label="Primary navigation" className="space-y-2">
+          <nav aria-label="Primary navigation" className="space-y-1.5">
             {navigation.map(({ label, to, icon: Icon }) => (
               <NavLink
                 key={to}
@@ -150,10 +158,10 @@ export default function Sidebar({
                 onClick={onCloseMobile}
                 title={collapsed ? label : undefined}
                 className={({ isActive }) =>
-                  `group flex h-11 items-center gap-3 rounded-lg px-3 text-[13px] font-medium transition-colors ${
+                  `group relative flex h-11 items-center gap-3 rounded-xl px-3 text-[13px] font-medium transition-colors duration-150 ${
                     isActive
-                      ? "bg-brand-50 text-brand-700"
-                      : "text-slate-600 hover:bg-canvas hover:text-ink"
+                      ? "bg-brand-50 text-brand-700 before:absolute before:bottom-2 before:left-0 before:top-2 before:w-[3px] before:rounded-full before:bg-brand-600"
+                      : "text-slate-600 hover:bg-slate-50 hover:text-ink"
                   } ${collapsed ? "lg:justify-center lg:px-0" : ""}`
                 }
               >

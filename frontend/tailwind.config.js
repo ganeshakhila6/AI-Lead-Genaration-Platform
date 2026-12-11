@@ -4,10 +4,10 @@ export default {
   theme: {
     extend: {
       colors: {
-        ink: "#17243a",
-        muted: "#6d7b90",
-        line: "#e7ebf1",
-        canvas: "#f6f8fb",
+        ink: "#14243d",
+        muted: "#65758b",
+        line: "#e2e8f0",
+        canvas: "#f4f7fb",
         brand: {
           50: "#eef5ff",
           100: "#dceaff",
@@ -17,7 +17,7 @@ export default {
         },
       },
       boxShadow: {
-        panel: "0 1px 3px rgba(20, 34, 57, 0.045)",
+        panel: "0 1px 2px rgba(20, 34, 57, 0.04), 0 10px 26px -20px rgba(20, 34, 57, 0.22)",
       },
     },
   },
